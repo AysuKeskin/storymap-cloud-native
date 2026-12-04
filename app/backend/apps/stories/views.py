@@ -5,6 +5,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.stories.cache import cached_data
 from apps.stories.models import Story
 from apps.stories.serializers import FeedQuerySerializer, SearchQuerySerializer, StoryDetailSerializer, StoryFeedSerializer, StoryMapGeoJSONSerializer, StorySerializer, StoryTimelineSerializer, TimelineQuerySerializer
 from apps.stories.services import annotate_user_interactions, delete_story, get_story_feed, get_story_search, get_story_timeline
@@ -93,10 +94,16 @@ class StoryFeedView(APIView):
         if request.user.is_authenticated:
             qs = annotate_user_interactions(qs, request.user)
 
-        paginator = StoryPagination()
-        page = paginator.paginate_queryset(qs, request)
-        serializer = StoryFeedSerializer(page, many=True, context={'request': request})
-        return paginator.get_paginated_response(serializer.data)
+        def build():
+            paginator = StoryPagination()
+            page = paginator.paginate_queryset(qs, request)
+            serializer = StoryFeedSerializer(page, many=True, context={'request': request})
+            return paginator.get_paginated_response(serializer.data).data
+
+        # Authenticated responses carry per-user fields, so only guests share the cache.
+        if request.user.is_authenticated:
+            return Response(build())
+        return Response(cached_data(request, 'feed', build))
 
 
 class StoryMapView(APIView):
@@ -167,11 +174,14 @@ class StoryMapView(APIView):
         
         qs = apply_bbox_filters(qs, params)
 
-        serializer = StoryMapGeoJSONSerializer(qs, many=True)
-        return Response({
-            "type": "FeatureCollection",
-            "features": serializer.data,
-        })
+        def build():
+            serializer = StoryMapGeoJSONSerializer(qs, many=True)
+            return {
+                "type": "FeatureCollection",
+                "features": serializer.data,
+            }
+
+        return Response(cached_data(request, 'map', build))
 
 
 class StorySearchView(APIView):
@@ -346,7 +356,10 @@ class StoryTimelineView(APIView):
             radius_km=params.get('radius_km'),
         ).prefetch_related('media_items')
 
-        paginator = StoryPagination()
-        page = paginator.paginate_queryset(qs, request)
-        serializer = StoryTimelineSerializer(page, many=True, context={'request': request})
-        return paginator.get_paginated_response(serializer.data)
+        def build():
+            paginator = StoryPagination()
+            page = paginator.paginate_queryset(qs, request)
+            serializer = StoryTimelineSerializer(page, many=True, context={'request': request})
+            return paginator.get_paginated_response(serializer.data).data
+
+        return Response(cached_data(request, 'timeline', build))

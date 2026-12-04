@@ -5,8 +5,10 @@ from django.conf.urls.static import static
 from drf_spectacular.renderers import OpenApiJsonRenderer2
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
-urlpatterns = [
-    # No 'api/' prefix here — nginx strips it before forwarding to Django.
+api_urlpatterns = [
+    # Routes are mounted under settings.API_URL_PREFIX (see bottom of file):
+    # empty behind nginx, which strips /api/ itself, and 'api/' on GKE.
+    # The health check is served by common.middleware.HealthCheckMiddleware.
     # JSON-only schema renderer. The relative UI schema URL resolves to
     # /schema/ locally and /api/schema/ behind production nginx.
     path('schema/', SpectacularAPIView.as_view(renderer_classes=[OpenApiJsonRenderer2]), name='schema'),
@@ -31,6 +33,8 @@ urlpatterns = [
         path('', include('apps.reports.admin_urls')),
     ])),
 ]
+
+urlpatterns = [path(settings.API_URL_PREFIX, include(api_urlpatterns))]
 
 if settings.DEBUG and 'debug_toolbar' in settings.INSTALLED_APPS:
     import debug_toolbar

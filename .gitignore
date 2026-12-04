@@ -42,3 +42,4 @@ locust/results/*
 *.aux
 *.out
 *.synctex.gz
+docs/phase1/storymap-cloud-native.code-workspace

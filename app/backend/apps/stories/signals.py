@@ -1,4 +1,4 @@
-from django.db.models.signals import post_save, pre_save
+from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 
 from apps.notifications.models import NotificationType
@@ -59,3 +59,13 @@ def on_story_published(sender, instance, created, **kwargs):
             actor=actor,
             story=instance,
         )
+
+
+@receiver(post_save, sender=Story)
+@receiver(post_delete, sender=Story)
+@receiver(post_save, sender='media.MediaItem')
+@receiver(post_delete, sender='media.MediaItem')
+def invalidate_story_cache(sender, **kwargs):
+    """Drop cached map / feed / timeline responses when story data changes."""
+    from apps.stories.cache import bump_version
+    bump_version()

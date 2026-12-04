@@ -1,6 +1,5 @@
 import hashlib
 import logging
-import threading
 import time
 
 import requests
@@ -24,34 +23,38 @@ _USER_AGENT = (
 _CACHE_TTL = 86400  # 24 hours
 _SENTINEL = object()  # distinguishes "cached as None/[]" from "cache miss"
 
-# Module-level rate limiter — enforces ≤ 1 req/s to Nominatim.
-# NOTE: This works only within a single process. Under multi-worker gunicorn
-# each worker has its own lock, so the effective rate is workers × 1 req/s.
-# A Redis-backed distributed lock would be required for multi-process safety.
-_rate_lock = threading.Lock()
-_last_call_time = 0.0
+# Rate limiter — enforces ≤ 1 req/s to Nominatim across every process.
+# Each outgoing call must first claim a 1-second slot key with cache.add(),
+# which is atomic (SET NX) on the shared Redis cache, so all gunicorn workers
+# in all API pods share one budget. With the local-memory cache (dev, tests)
+# the limit is per process, as before.
+_SLOT_KEY = 'geocode:nominatim-slot'
+_SLOT_WAIT = 0.1    # seconds between attempts to claim the slot
+_SLOT_MAX_WAIT = 5  # give up and return 503 rather than hold a worker longer
+
+
+def _claim_rate_slot():
+    deadline = time.monotonic() + _SLOT_MAX_WAIT
+    while not cache.add(_SLOT_KEY, 1, timeout=1):
+        if time.monotonic() >= deadline:
+            raise NominatimUnavailable()
+        time.sleep(_SLOT_WAIT)
 
 
 def _nominatim_get(path, params):
     """Call Nominatim, honouring the 1 req/s server-side rate limit."""
-    global _last_call_time
+    _claim_rate_slot()
     try:
-        with _rate_lock:
-            now = time.monotonic()
-            gap = now - _last_call_time
-            if gap < 1.0:
-                time.sleep(1.0 - gap)
-            response = requests.get(
-                f'{_NOMINATIM_BASE}{path}',
-                params=params,
-                headers={
-                    'User-Agent': _USER_AGENT,
-                    'Accept': 'application/json',
-                    'Accept-Language': 'en',
-                },
-                timeout=10,
-            )
-            _last_call_time = time.monotonic()
+        response = requests.get(
+            f'{_NOMINATIM_BASE}{path}',
+            params=params,
+            headers={
+                'User-Agent': _USER_AGENT,
+                'Accept': 'application/json',
+                'Accept-Language': 'en',
+            },
+            timeout=10,
+        )
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as exc:

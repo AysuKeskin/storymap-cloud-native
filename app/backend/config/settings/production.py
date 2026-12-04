@@ -13,10 +13,26 @@ CORS_ALLOWED_ORIGINS = env.list('CORS_ALLOWED_ORIGINS')
 # Explicitly reconstruct the list so the position is clear and not tied to
 # the index of any particular middleware in base.py.
 MIDDLEWARE = [
+    'common.middleware.HealthCheckMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
-] + MIDDLEWARE[1:]
+] + MIDDLEWARE[2:]
 STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+
+# ── Media files ───────────────────────────────────────────────────────────────
+
+# On GKE uploads go to a Cloud Storage bucket so API pods stay stateless.
+# Credentials come from Workload Identity; no key file is needed. Objects are
+# publicly readable (bucket-level IAM), so plain URLs are returned instead of
+# signed ones. Without GS_BUCKET_NAME the local MEDIA_ROOT is used, as in the
+# Docker Compose deployment.
+GS_BUCKET_NAME = env('GS_BUCKET_NAME', default='')
+if GS_BUCKET_NAME:
+    DEFAULT_FILE_STORAGE = 'storages.backends.gcloud.GoogleCloudStorage'
+    GS_QUERYSTRING_AUTH = False
+    GS_DEFAULT_ACL = None  # uniform bucket-level access
+    GS_FILE_OVERWRITE = False
+    MEDIA_URL = f'https://storage.googleapis.com/{GS_BUCKET_NAME}/'
 
 # ── Security headers ──────────────────────────────────────────────────────────
 

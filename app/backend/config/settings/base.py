@@ -51,6 +51,7 @@ LOCAL_APPS = [
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
+    'common.middleware.HealthCheckMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -140,8 +141,33 @@ FRONTEND_URL = env('FRONTEND_URL', default='http://localhost:5173')
 # Nominatim geocoding proxy
 NOMINATIM_CONTACT_EMAIL = env('NOMINATIM_CONTACT_EMAIL')
 
+# URL prefix for every Django route. Empty for local dev and the nginx setup,
+# which strips /api/ itself. On GKE the Ingress cannot rewrite paths, so the
+# deployment sets API_URL_PREFIX=api/ and Django serves /api/... directly.
+API_URL_PREFIX = env('API_URL_PREFIX', default='')
+
+# Cache — shared Redis when REDIS_URL is set (GKE), per-process memory otherwise.
+REDIS_URL = env('REDIS_URL', default='')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'TIMEOUT': 300,
+        }
+    }
+
+# Seconds that public story list responses (map / feed / timeline) stay in the
+# cache. 0 disables response caching; used to switch the cache off in the
+# cache-on vs cache-off Locust experiment.
+STORY_CACHE_TTL = env.int('STORY_CACHE_TTL', default=0)
+
+# Pub/Sub e-mail: used by common.email_backend.PubSubEmailBackend.
+GCP_PROJECT_ID = env('GCP_PROJECT_ID', default='')
+EMAIL_PUBSUB_TOPIC = env('EMAIL_PUBSUB_TOPIC', default='email-events')
+
 # Static files
-STATIC_URL = '/static/'
+STATIC_URL = '/' + API_URL_PREFIX + 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 # Media files

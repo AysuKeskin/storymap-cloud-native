@@ -2,3 +2,6 @@
 gunicorn==22.*
 sentry-sdk[django]==2.*
 whitenoise==6.*
+django-storages[google]==1.14.*
+redis==5.*
+google-cloud-pubsub==2.*

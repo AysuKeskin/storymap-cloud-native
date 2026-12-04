@@ -118,3 +118,53 @@ class TestResendEmailBackendMissingKey:
     def test_fail_silently_returns_zero_when_api_key_missing(self, without_api_key):
         sent = ResendEmailBackend(fail_silently=True).send_messages([_make_message()])
         assert sent == 0
+
+
+# ── PubSubEmailBackend ────────────────────────────────────────────────────────
+
+import json  # noqa: E402
+
+from common.email_backend import PubSubEmailBackend  # noqa: E402
+
+
+@pytest.fixture
+def publisher():
+    mock = MagicMock()
+    mock.topic_path.side_effect = lambda project, topic: f'projects/{project}/topics/{topic}'
+    with patch.object(PubSubEmailBackend, '_get_publisher', return_value=mock):
+        yield mock
+
+
+class TestPubSubEmailBackend:
+    def test_publishes_one_message_per_email(self, settings, publisher):
+        settings.GCP_PROJECT_ID = 'proj'
+        settings.EMAIL_PUBSUB_TOPIC = 'email-events'
+        sent = PubSubEmailBackend().send_messages([_make_message(), _make_message()])
+        assert sent == 2
+        assert publisher.publish.call_count == 2
+
+    def test_payload_contains_mail_fields(self, settings, publisher):
+        settings.GCP_PROJECT_ID = 'proj'
+        settings.EMAIL_PUBSUB_TOPIC = 'email-events'
+        PubSubEmailBackend().send_messages([_make_message(to=['a@b.com'], subject='S', body='B')])
+        topic, data = publisher.publish.call_args.args
+        assert topic == 'projects/proj/topics/email-events'
+        assert json.loads(data) == {
+            'from': 'noreply@example.com', 'to': ['a@b.com'], 'subject': 'S', 'text': 'B',
+        }
+
+    def test_raises_without_project(self, settings, publisher):
+        settings.GCP_PROJECT_ID = ''
+        with pytest.raises(ValueError):
+            PubSubEmailBackend().send_messages([_make_message()])
+
+    def test_publish_error_raises_when_not_silent(self, settings, publisher):
+        settings.GCP_PROJECT_ID = 'proj'
+        publisher.publish.return_value.result.side_effect = RuntimeError('boom')
+        with pytest.raises(RuntimeError):
+            PubSubEmailBackend().send_messages([_make_message()])
+
+    def test_publish_error_is_logged_when_silent(self, settings, publisher):
+        settings.GCP_PROJECT_ID = 'proj'
+        publisher.publish.return_value.result.side_effect = RuntimeError('boom')
+        assert PubSubEmailBackend(fail_silently=True).send_messages([_make_message()]) == 0
