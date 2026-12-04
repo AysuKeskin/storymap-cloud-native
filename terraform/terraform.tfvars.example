@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+project_id      = "cmpe-cloud-assignment"
+billing_account = "XXXXXX-XXXXXX-XXXXXX"
+
+# Optional overrides
+# region          = "us-central1"
+# zone            = "us-central1-a"
+# node_count_min  = 2
+# node_count_max  = 3
+# budget_amount   = 14441
+# budget_currency = "TRY"

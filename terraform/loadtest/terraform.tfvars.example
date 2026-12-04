@@ -1,0 +1,2 @@
+project_id = "storymap-loadtest-XXXXX"
+# spot     = true   # only if PREEMPTIBLE_CPUS quota > 0
