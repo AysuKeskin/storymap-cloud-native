@@ -14,14 +14,33 @@ spec:
       labels: {app: api}
     spec:
       serviceAccountName: api
-      terminationGracePeriodSeconds: 30
+      # 15 s preStop + up to 30 s for in-flight requests.
+      terminationGracePeriodSeconds: 50
       containers:
         - name: api
           image: storymap-api
-          # 3 sync workers per pod; scale out with more pods, not more workers.
+          # When a pod is removed (scale-down, rollout) the load balancer keeps
+          # sending it traffic for a few seconds. Waiting before gunicorn gets
+          # SIGTERM lets the endpoint be deregistered first, so no request hits
+          # a closing pod.
+          lifecycle:
+            preStop:
+              exec: {command: ["sleep", "15"]}
+          # gthread workers: the Google load balancer keeps idle keep-alive
+          # connections to the pods open; sync workers block on them ("WORKER
+          # TIMEOUT ... no URI read") and requests queue for 30 s. Threads
+          # handle idle connections without blocking. keep-alive must be longer
+          # than the load balancer's 600 s, or it reuses closed sockets (502).
+          # 3 processes x 2 threads per pod; scale out with more pods. More
+          # threads add little CPU (GIL) but memory: each login hashes the
+          # password with Argon2, which needs ~100 MB, so 12 concurrent logins
+          # (3 x 4 threads) were OOM-killed at a 768Mi limit.
           args: ["gunicorn", "config.wsgi:application",
                  "--bind", "0.0.0.0:8000",
+                 "--worker-class", "gthread",
                  "--workers", "3",
+                 "--threads", "2",
+                 "--keep-alive", "620",
                  "--timeout", "30",
                  "--access-logfile", "-"]
           ports:
@@ -31,9 +50,10 @@ spec:
             - configMapRef: {name: api-config}
             - secretRef: {name: api-secrets}
           # The HPA scales on CPU as a percentage of this request.
+          # Memory: ~100 MB per worker + up to 6 concurrent Argon2 hashes.
           resources:
-            requests: {cpu: 250m, memory: 384Mi}
-            limits: {cpu: "1", memory: 768Mi}
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1280Mi}
           startupProbe:
             httpGet: {path: /api/healthz/, port: http}
             periodSeconds: 5

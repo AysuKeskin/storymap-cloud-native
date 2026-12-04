@@ -10,9 +10,13 @@ spec:
     metadata:
       labels: {app: frontend}
     spec:
+      terminationGracePeriodSeconds: 30
       containers:
         - name: frontend
           image: storymap-frontend
+          lifecycle:   # see api.yaml: let the load balancer drain the pod first
+            preStop:
+              exec: {command: ["sleep", "15"]}
           ports:
             - name: http
               containerPort: 8080
