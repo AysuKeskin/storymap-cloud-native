@@ -9,7 +9,8 @@ with Kustomize (`kubectl apply -k k8s`).
 | `serviceaccount.yaml` | KSA `api`, bound to the `storymap-api` Google service account (Workload Identity) |
 | `configmap.yaml` | `api-config`: non-secret settings (DB host, bucket, Redis, Pub/Sub, `/api/` prefix, rate limits, cache TTL) |
 | `redis.yaml` | Redis 7 Deployment + Service (cache only, 200 MB LRU, no persistence) |
-| `api.yaml` | Django/Gunicorn Deployment (3 workers/pod, requests 250m CPU / 384Mi), Service, HPA 2–8 pods at 60 % CPU |
+| `api.yaml` | Django/Gunicorn Deployment (3 workers/pod, requests 250m CPU / 384Mi) and Service |
+| `api-hpa.yaml` | HPA for the API: 2–8 pods at 60 % CPU (separate file so experiments can switch it off) |
 | `frontend.yaml` | nginx + React build Deployment, Service, HPA 1–3 pods at 60 % CPU |
 | `ingress.yaml` | External HTTP load balancer on static IP `storymap-ip`: `/api/*` → api, everything else → frontend; BackendConfigs with health checks |
 | `jobs/migrate-job.yaml` | `manage.py migrate`, run once per deploy |

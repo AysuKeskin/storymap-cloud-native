@@ -32,5 +32,6 @@ data:
   NUM_PROXIES: "2"
   THROTTLE_ANON: "60/minute"
   THROTTLE_USER: "300/minute"
+  THROTTLE_LOGIN: "10/minute"
   # Migrations run once in the migrate Job, not in every pod.
   RUN_MIGRATIONS: "false"

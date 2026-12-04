@@ -206,7 +206,8 @@ REST_FRAMEWORK = {
         # cut off by the per-IP guest limit.
         'anon': env('THROTTLE_ANON', default='60/minute'),
         'user': env('THROTTLE_USER', default='300/minute'),
-        'login': '10/minute',
+        # Brute-force protection per client IP; raised only for load tests.
+        'login': env('THROTTLE_LOGIN', default='10/minute'),
         'password_reset': '5/minute',
         'verify_email': '10/minute',
     },

@@ -8,6 +8,7 @@ resources:
   - configmap.yaml
   - redis.yaml
   - api.yaml
+  - api-hpa.yaml
   - frontend.yaml
   - ingress.yaml
 
@@ -15,7 +16,7 @@ resources:
 images:
   - name: storymap-api
     newName: us-central1-docker.pkg.dev/cmpe-cloud-assignment/storymap/api
-    newTag: "ce3b175-dirty-202612041557"
+    newTag: "0da07d8-dirty-202612041630"
   - name: storymap-frontend
     newName: us-central1-docker.pkg.dev/cmpe-cloud-assignment/storymap/frontend
-    newTag: "ce3b175-dirty-202612041557"
+    newTag: "0da07d8-dirty-202612041630"

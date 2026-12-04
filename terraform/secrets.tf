@@ -5,6 +5,12 @@ resource "random_password" "mysql_app" {
   special = false
 }
 
+# Shared password of the seeded load-test users (manage.py seed_loadtest).
+resource "random_password" "loadtest" {
+  length  = 24
+  special = false
+}
+
 resource "random_password" "django_secret_key" {
   length           = 50
   override_special = "!#%*-_=+"
@@ -14,6 +20,7 @@ locals {
   generated_secrets = {
     "mysql-app-password" = random_password.mysql_app.result
     "django-secret-key"  = random_password.django_secret_key.result
+    "loadtest-password"  = random_password.loadtest.result
   }
 }
 
