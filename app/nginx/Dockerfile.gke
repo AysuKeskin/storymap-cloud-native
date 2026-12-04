@@ -1,0 +1,22 @@
+# Frontend image for GKE: React build served by unprivileged nginx on :8080.
+# Build context: app/
+#   docker build -f nginx/Dockerfile.gke --build-arg VITE_API_URL=/api .
+
+# Stage 1 — build the React app. VITE_* values are baked into the bundle.
+FROM node:20-slim AS builder
+WORKDIR /app
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ .
+# Relative URL: the browser calls the same host, and the Ingress routes /api/* to the API.
+ARG VITE_API_URL=/api
+ENV VITE_API_URL=$VITE_API_URL
+ARG VITE_SITE_URL=http://localhost
+ENV VITE_SITE_URL=$VITE_SITE_URL
+RUN npm run build
+
+# Stage 2 — serve the static files.
+FROM nginxinc/nginx-unprivileged:1.27-alpine
+COPY nginx/gke.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/dist /usr/share/nginx/html
+EXPOSE 8080

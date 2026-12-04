@@ -1,0 +1,18 @@
+# Files not uploaded to Cloud Build (scripts/build-images.sh).
+.gcloudignore
+.git/
+.env
+.env.*
+!.env.example
+!.env.prod.example
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+backend/venv/
+backend/media/
+backend/staticfiles/
+backend/htmlcov/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/

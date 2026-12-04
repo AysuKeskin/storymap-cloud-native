@@ -1,0 +1,11 @@
+# One-off Jobs, applied separately by scripts/deploy.sh (Jobs are immutable,
+# so they are deleted and recreated on every deploy).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: storymap
+resources:
+  - migrate-job.yaml
+images:
+  - name: storymap-api
+    newName: us-central1-docker.pkg.dev/cmpe-cloud-assignment/storymap/api
+    newTag: "ce3b175-dirty-202612041557"

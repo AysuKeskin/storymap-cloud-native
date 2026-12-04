@@ -1,0 +1,51 @@
+# External HTTP load balancer on the static IP reserved by Terraform.
+# /api/* goes to the Django API, everything else to the React frontend.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: storymap
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: storymap-ip
+spec:
+  defaultBackend:
+    service:
+      name: frontend
+      port: {number: 80}
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port: {number: 80}
+---
+# Load-balancer health checks and timeouts per backend.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: api-backend
+spec:
+  timeoutSec: 60
+  connectionDraining:
+    drainingTimeoutSec: 30
+  healthCheck:
+    type: HTTP
+    requestPath: /api/healthz/
+    port: 8000
+    checkIntervalSec: 10
+    timeoutSec: 5
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: frontend-backend
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080
+    checkIntervalSec: 10
+    timeoutSec: 5

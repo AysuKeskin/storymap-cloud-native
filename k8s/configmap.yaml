@@ -1,0 +1,36 @@
+# Non-secret API settings. Secrets (SECRET_KEY, DB_PASSWORD) are in the
+# `api-secrets` Secret, created from Secret Manager by scripts/deploy.sh.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+data:
+  DJANGO_SETTINGS_MODULE: config.settings.production
+  API_URL_PREFIX: api/
+  ALLOWED_HOSTS: "34.144.254.45,localhost"
+  CORS_ALLOWED_ORIGINS: "http://34.144.254.45"
+  FRONTEND_URL: "http://34.144.254.45"
+  # MySQL on mysql-vm (private IP, see terraform output mysql_private_ip)
+  DB_HOST: "10.10.0.10"
+  DB_PORT: "3306"
+  DB_NAME: storymap
+  DB_USER: storymap
+  # Media in Cloud Storage
+  GS_BUCKET_NAME: cmpe-cloud-assignment-media
+  # Shared cache; STORY_CACHE_TTL=0 turns response caching off (Locust experiment)
+  REDIS_URL: redis://redis:6379/0
+  STORY_CACHE_TTL: "30"
+  # E-mail goes to Pub/Sub; the send-email Cloud Function delivers it.
+  EMAIL_BACKEND: common.email_backend.PubSubEmailBackend
+  GCP_PROJECT_ID: cmpe-cloud-assignment
+  EMAIL_PUBSUB_TOPIC: email-events
+  DEFAULT_FROM_EMAIL: "Local History Story Map <onboarding@resend.dev>"
+  NOMINATIM_CONTACT_EMAIL: "storymap-gcp@example.com"
+  # Rate limits per client IP; the real client IP comes from X-Forwarded-For
+  # ("<client>, <load balancer>"). Raised for the Locust experiments, since
+  # one load-generator VM is a single IP.
+  NUM_PROXIES: "2"
+  THROTTLE_ANON: "60/minute"
+  THROTTLE_USER: "300/minute"
+  # Migrations run once in the migrate Job, not in every pod.
+  RUN_MIGRATIONS: "false"

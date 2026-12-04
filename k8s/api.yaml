@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: {app: api}
+spec:
+  # Replica count is owned by the HPA (api-hpa.yaml).
+  selector:
+    matchLabels: {app: api}
+  strategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      serviceAccountName: api
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: api
+          image: storymap-api
+          # 3 sync workers per pod; scale out with more pods, not more workers.
+          args: ["gunicorn", "config.wsgi:application",
+                 "--bind", "0.0.0.0:8000",
+                 "--workers", "3",
+                 "--timeout", "30",
+                 "--access-logfile", "-"]
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef: {name: api-config}
+            - secretRef: {name: api-secrets}
+          # The HPA scales on CPU as a percentage of this request.
+          resources:
+            requests: {cpu: 250m, memory: 384Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          startupProbe:
+            httpGet: {path: /api/healthz/, port: http}
+            periodSeconds: 5
+            failureThreshold: 24   # collectstatic runs at start
+          readinessProbe:
+            httpGet: {path: /api/healthz/, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /api/healthz/, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  annotations:
+    cloud.google.com/backend-config: '{"default": "api-backend"}'
+    cloud.google.com/neg: '{"ingress": true}'
+spec:
+  type: ClusterIP
+  selector: {app: api}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 60}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 120

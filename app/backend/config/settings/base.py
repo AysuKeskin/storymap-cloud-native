@@ -191,14 +191,21 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'EXCEPTION_HANDLER': 'common.exceptions.custom_exception_handler',
+    # Behind the GKE load balancer REMOTE_ADDR is the load balancer, so rate
+    # limits must use X-Forwarded-For, which Google sets to
+    # "<client>, <load balancer>". NUM_PROXIES=2 picks the client entry.
+    # Unset (None) = use REMOTE_ADDR, as in local development.
+    'NUM_PROXIES': env.int('NUM_PROXIES', default=None),
     # Rate limiting (RFC 6585 — 429 Too Many Requests)
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
         'rest_framework.throttling.UserRateThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '60/minute',
-        'user': '300/minute',
+        # Overridable so the load tests (one Locust VM = one client IP) are not
+        # cut off by the per-IP guest limit.
+        'anon': env('THROTTLE_ANON', default='60/minute'),
+        'user': env('THROTTLE_USER', default='300/minute'),
         'login': '10/minute',
         'password_reset': '5/minute',
         'verify_email': '10/minute',

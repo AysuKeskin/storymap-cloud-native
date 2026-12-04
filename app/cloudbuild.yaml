@@ -1,0 +1,32 @@
+# Builds the api and frontend images on Cloud Build (linux/amd64, like the
+# GKE nodes) and pushes them to Artifact Registry. Run from the repo root:
+#   scripts/build-images.sh [TAG]
+substitutions:
+  _REGISTRY: us-central1-docker.pkg.dev/${PROJECT_ID}/storymap
+  _TAG: latest
+  _SITE_URL: http://localhost
+
+steps:
+  - id: api
+    name: gcr.io/cloud-builders/docker
+    args: ['build', '-f', 'backend/Dockerfile.prod',
+           '-t', '${_REGISTRY}/api:${_TAG}', '.']
+    waitFor: ['-']
+
+  - id: frontend
+    name: gcr.io/cloud-builders/docker
+    args: ['build', '-f', 'nginx/Dockerfile.gke',
+           '--build-arg', 'VITE_API_URL=/api',
+           '--build-arg', 'VITE_SITE_URL=${_SITE_URL}',
+           '-t', '${_REGISTRY}/frontend:${_TAG}', '.']
+    waitFor: ['-']
+
+images:
+  - ${_REGISTRY}/api:${_TAG}
+  - ${_REGISTRY}/frontend:${_TAG}
+
+options:
+  dynamicSubstitutions: true  # expand ${PROJECT_ID} inside _REGISTRY
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+timeout: 1200s

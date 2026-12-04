@@ -1,0 +1,25 @@
+# Applies Django migrations once per deployment. scripts/deploy.sh deletes the
+# previous Job, applies this one and waits for it before rolling out the API.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app: migrate}
+    spec:
+      serviceAccountName: api
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: storymap-api
+          command: ["python", "manage.py", "migrate", "--noinput"]
+          envFrom:
+            - configMapRef: {name: api-config}
+            - secretRef: {name: api-secrets}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
