@@ -24,12 +24,18 @@ mkdir -p "$OUT"
   env | grep -E '^(STEPS|STEP_SECONDS|SPAWN_RATE|USERS|DURATION|BASE|PEAK|BEFORE|SPIKE|AFTER|MEMBER_WEIGHT|LOCUST_USER_POOL)=' || true
 } > "$OUT/run.env"
 
+# Locust exits with 1 when any request failed; record that instead of
+# letting `set -e` stop the script before the finish time is written.
+set +e
 locust -f "locustfile.py,shapes/${SHAPE}.py" \
   --headless --host "$TARGET_HOST" \
   --processes "$PROCESSES" \
   --csv "$OUT/locust" --csv-full-history \
   --html "$OUT/report.html" \
   --only-summary
+STATUS=$?
+set -e
 
 echo "finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$OUT/run.env"
+echo "locust_exit=${STATUS}  # 1 = some requests failed (see locust_failures.csv)" >> "$OUT/run.env"
 echo "Results in $OUT"
