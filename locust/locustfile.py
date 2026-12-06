@@ -24,6 +24,7 @@ Run (see README.md for the experiments):
 import itertools
 import os
 import random
+import time
 
 import requests
 from locust import HttpUser, between, events, task
@@ -170,30 +171,48 @@ class Member(Browsing, HttpUser):
                               name='/api/auth/login/', catch_response=True) as r:
             if r.status_code == 200:
                 self.client.headers['Authorization'] = f"Bearer {r.json()['access']}"
+                self.logged_in_at = time.monotonic()
             else:
                 r.failure(f'login failed: {r.status_code}')
+
+    def fresh_token(self):
+        # Access tokens live 15 minutes; log in again before they expire so a
+        # long run (E1 is 18 min) does not count expired tokens as 401 errors.
+        if time.monotonic() - getattr(self, 'logged_in_at', 0) > 13 * 60:
+            self.login()
 
     def on_401(self, response):
         if response.status_code == 401:  # access token expired (15 min)
             self.login()
 
     @task(4)
-    def t_map(self): self.open_map()
+    def t_map(self):
+        self.fresh_token()
+        self.open_map()
 
     @task(4)
-    def t_feed(self): self.scroll_feed()  # personalised, never cached
+    def t_feed(self):
+        self.fresh_token()
+        self.scroll_feed()  # personalised, never cached
 
     @task(3)
-    def t_story(self): self.read_story()
+    def t_story(self):
+        self.fresh_token()
+        self.read_story()
 
     @task(1)
-    def t_timeline(self): self.scroll_timeline()
+    def t_timeline(self):
+        self.fresh_token()
+        self.scroll_timeline()
 
     @task(1)
-    def t_search(self): self.search()
+    def t_search(self):
+        self.fresh_token()
+        self.search()
 
     @task(2)
     def like_story(self):
+        self.fresh_token()
         sid = story_id()
         with self.client.post(f'{API}/stories/{sid}/like/', name='/api/stories/[id]/like/ POST',
                               catch_response=True) as r:
@@ -206,6 +225,7 @@ class Member(Browsing, HttpUser):
 
     @task(1)
     def comment(self):
+        self.fresh_token()
         r = self.client.post(f'{API}/stories/{story_id()}/comments/',
                              json={'text': random.choice(['Beautiful memory.', 'I was there too!',
                                                           'My grandfather told me the same story.'])},
@@ -214,14 +234,17 @@ class Member(Browsing, HttpUser):
 
     @task(1)
     def notifications(self):
+        self.fresh_token()
         self.on_401(self.client.get(f'{API}/notifications/', name='/api/notifications/'))
 
     @task(1)
     def profile(self):
+        self.fresh_token()
         self.on_401(self.client.get(f'{API}/users/me/', name='/api/users/me/'))
 
     @task(1)
     def publish_story(self):
+        self.fresh_token()
         if random.random() > 0.2:  # ~1 in 100 member actions publishes
             return
         lat, lng = random.choices(list(CITIES.values()), weights=CITY_WEIGHTS)[0]
