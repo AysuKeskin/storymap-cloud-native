@@ -12,6 +12,12 @@ spec:
   template:
     metadata:
       labels: {app: redis}
+      annotations:
+        # The API checks rate limits in Redis on every request, so moving this
+        # single pod makes requests fail until it is back (seen in the E3b load
+        # test: the cluster autoscaler removed its node -> ~1 min of 500s).
+        # Keep the autoscaler from evicting it to scale a node down.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       containers:
         - name: redis
@@ -39,3 +45,13 @@ spec:
   ports:
     - port: 6379
       targetPort: 6379
+---
+# Voluntary disruptions (node drain, scale-down) may not take the only Redis pod.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: redis}
