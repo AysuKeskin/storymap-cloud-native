@@ -5,7 +5,9 @@
 #   scripts/experiment-config.sh cache off     # STORY_CACHE_TTL=0
 #   scripts/experiment-config.sh cache on      # STORY_CACHE_TTL=30
 #   scripts/experiment-config.sh hpa off       # api fixed at 2 pods
-#   scripts/experiment-config.sh hpa on        # HPA 2-8 pods at 60 % CPU
+#   scripts/experiment-config.sh hpa on        # HPA 2-8 pods at 60 % CPU (repo version)
+#   scripts/experiment-config.sh hpa max 4     # tuning: HPA upper bound (default 8)
+#   scripts/experiment-config.sh hpa target 80 # tuning: HPA CPU target in % (default 60)
 #   scripts/experiment-config.sh reset         # production settings, HPA on, cache on
 #   scripts/experiment-config.sh show
 #
@@ -31,11 +33,20 @@ case "${1:-show}" in
     esac
     kubectl -n "$NS" exec deploy/redis -- redis-cli FLUSHALL ;;
   hpa)
-    case "${2:?on|off}" in
+    case "${2:?on|off|max N|target P}" in
       on)  kubectl -n "$NS" apply -f "$ROOT/k8s/api-hpa.yaml" ;;
       off) kubectl -n "$NS" delete hpa api --ignore-not-found
            kubectl -n "$NS" scale deployment/api --replicas=2
            kubectl -n "$NS" rollout status deployment/api --timeout=300s ;;
+      # Tuning experiments start from the repo HPA and change one field.
+      max) N="${3:?max replicas, e.g. 4}"
+           kubectl -n "$NS" apply -f "$ROOT/k8s/api-hpa.yaml"
+           kubectl -n "$NS" patch hpa api --type merge -p "{\"spec\":{\"maxReplicas\":${N}}}" ;;
+      target) T="${3:?CPU target in percent, e.g. 80}"
+           kubectl -n "$NS" apply -f "$ROOT/k8s/api-hpa.yaml"
+           kubectl -n "$NS" patch hpa api --type json \
+             -p "[{\"op\":\"replace\",\"path\":\"/spec/metrics/0/resource/target/averageUtilization\",\"value\":${T}}]" ;;
+      *) echo "hpa: on | off | max N | target P" >&2; exit 1 ;;
     esac ;;
   reset)
     kubectl apply -k "$ROOT/k8s"           # ConfigMap and HPA back to the repo version
