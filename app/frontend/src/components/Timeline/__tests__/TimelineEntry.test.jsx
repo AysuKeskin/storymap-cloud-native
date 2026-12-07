@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { BrowserRouter } from "react-router-dom";
 
 import TimelineEntry from "../TimelineEntry";
@@ -190,6 +190,41 @@ describe("TimelineEntry", () => {
     });
 
     const img = screen.getByRole("img", { name: /story with photo/i });
+    expect(img).toHaveAttribute("src", "https://example.com/photo.jpg");
+  });
+
+  it("loads the thumbnail when photo_thumbnail_url is provided", () => {
+    renderEntry({
+      id: 1,
+      title: "Story With Thumbnail",
+      time_type: "exact_year",
+      year: 1875,
+      location_lat: 41.0,
+      location_lng: 28.9,
+      photo_url: "https://example.com/photo.jpg",
+      photo_thumbnail_url: "https://example.com/thumbnails/photo.jpg",
+      temporal_coverage: null,
+    });
+
+    const img = screen.getByRole("img", { name: /story with thumbnail/i });
+    expect(img).toHaveAttribute("src", "https://example.com/thumbnails/photo.jpg");
+  });
+
+  it("falls back to the original photo when the thumbnail fails to load", () => {
+    renderEntry({
+      id: 1,
+      title: "Story With Missing Thumbnail",
+      time_type: "exact_year",
+      year: 1875,
+      location_lat: 41.0,
+      location_lng: 28.9,
+      photo_url: "https://example.com/photo.jpg",
+      photo_thumbnail_url: "https://example.com/thumbnails/photo.jpg",
+      temporal_coverage: null,
+    });
+
+    const img = screen.getByRole("img", { name: /story with missing thumbnail/i });
+    fireEvent.error(img);
     expect(img).toHaveAttribute("src", "https://example.com/photo.jpg");
   });
 

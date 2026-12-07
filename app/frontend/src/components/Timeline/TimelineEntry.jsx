@@ -1,9 +1,28 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { MapPin } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { formatTimePeriod } from "@/components/StoryCard/storyCardUtils";
 import { formatHistoricalYear } from "@/utils/year";
+
+/**
+ * Card image. Loads the small copy written by the make-thumbnail Cloud
+ * Function when the API provides one, and falls back to the original photo if
+ * the thumbnail does not exist (yet): it is created a few seconds after upload.
+ */
+function CardPhoto({ thumbnailUrl, photoUrl, alt }) {
+  const [useOriginal, setUseOriginal] = useState(!thumbnailUrl);
+  return (
+    <img
+      src={useOriginal ? photoUrl : thumbnailUrl}
+      alt={alt}
+      className="h-40 w-full object-cover"
+      loading="lazy"
+      onError={useOriginal ? undefined : () => setUseOriginal(true)}
+    />
+  );
+}
 
 /**
  * Best-effort label for the bullet on the timeline. Prefers the formatted
@@ -60,11 +79,10 @@ function TimelineEntry({ story }) {
         aria-label={`Read story: ${story.title}`}
       >
         {story.photo_url && (
-          <img
-            src={story.photo_url}
+          <CardPhoto
+            thumbnailUrl={story.photo_thumbnail_url}
+            photoUrl={story.photo_url}
             alt={story.title}
-            className="h-40 w-full object-cover"
-            loading="lazy"
           />
         )}
         <div className="space-y-2 p-4">

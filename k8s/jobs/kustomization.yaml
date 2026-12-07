@@ -8,4 +8,4 @@ resources:
 images:
   - name: storymap-api
     newName: us-central1-docker.pkg.dev/cmpe-cloud-assignment/storymap/api
-    newTag: "0da07d8-dirty-202612041630"
+    newTag: "ccfd4d1-dirty-202612072029"

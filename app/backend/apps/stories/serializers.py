@@ -1,3 +1,6 @@
+import posixpath
+
+from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
@@ -7,6 +10,28 @@ from apps.stories.services import create_story, update_story
 from apps.stories.temporal import to_edtf, to_iso8601
 from apps.tags.models import Tag
 from apps.tags.serializers import TagSerializer
+
+
+# File types the make-thumbnail Cloud Function processes (JPEG and PNG).
+THUMBNAIL_EXTENSIONS = {'.jpg', '.jpeg', '.png'}
+
+
+def _absolute(request, url):
+    return request.build_absolute_uri(url) if request else url
+
+
+def thumbnail_url(file, request=None):
+    """
+    URL of the thumbnail the make-thumbnail function writes for an uploaded
+    image (`thumbnails/<original path>` in the same bucket), or None when
+    thumbnails are disabled or the file type gets none. The thumbnail appears
+    a few seconds after the upload, so clients fall back to the original.
+    """
+    if not settings.THUMBNAILS_ENABLED or not file:
+        return None
+    if posixpath.splitext(file.name)[1].lower() not in THUMBNAIL_EXTENSIONS:
+        return None
+    return _absolute(request, file.storage.url(settings.THUMBNAIL_PREFIX + file.name))
 
 
 class StorySerializer(serializers.ModelSerializer):
@@ -164,17 +189,20 @@ class StoryMediaItemSerializer(serializers.ModelSerializer):
     # Build an absolute URL when a request context is available so clients do
     # not need to know MEDIA_URL or the server hostname.
     url = serializers.SerializerMethodField()
+    thumbnail_url = serializers.SerializerMethodField()
 
     class Meta:
         model = MediaItem
-        fields = ['id', 'url', 'media_type', 'order']
+        fields = ['id', 'url', 'thumbnail_url', 'media_type', 'order']
         read_only_fields = fields
 
     def get_url(self, obj):
-        request = self.context.get('request')
-        if request:
-            return request.build_absolute_uri(obj.file.url)
-        return obj.file.url
+        return _absolute(self.context.get('request'), obj.file.url)
+
+    def get_thumbnail_url(self, obj):
+        if obj.media_type != MediaType.IMAGE:
+            return None
+        return thumbnail_url(obj.file, self.context.get('request'))
 
 
 class StoryDetailSerializer(StorySerializer):
@@ -490,6 +518,7 @@ class StoryTimelineSerializer(serializers.ModelSerializer):
     """
 
     photo_url = serializers.SerializerMethodField()
+    photo_thumbnail_url = serializers.SerializerMethodField()
     temporal_coverage = serializers.SerializerMethodField()
 
     class Meta:
@@ -508,6 +537,7 @@ class StoryTimelineSerializer(serializers.ModelSerializer):
             'location_lng',
             'location_name',
             'photo_url',
+            'photo_thumbnail_url',
         ]
         read_only_fields = fields
 
@@ -519,12 +549,18 @@ class StoryTimelineSerializer(serializers.ModelSerializer):
         except ValueError:
             return None
 
-    def get_photo_url(self, obj):
-        """Return the URL of the first image MediaItem, or None if no image is attached."""
-        request = self.context.get('request')
+    def _first_image(self, obj):
         for item in obj.media_items.all():
             if item.media_type == MediaType.IMAGE:
-                if request:
-                    return request.build_absolute_uri(item.file.url)
-                return item.file.url
+                return item
         return None
+
+    def get_photo_url(self, obj):
+        """Return the URL of the first image MediaItem, or None if no image is attached."""
+        item = self._first_image(obj)
+        return _absolute(self.context.get('request'), item.file.url) if item else None
+
+    def get_photo_thumbnail_url(self, obj):
+        """Thumbnail of the same image for the small timeline card (see thumbnail_url)."""
+        item = self._first_image(obj)
+        return thumbnail_url(item.file, self.context.get('request')) if item else None

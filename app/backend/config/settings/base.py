@@ -162,6 +162,13 @@ if REDIS_URL:
 # cache-on vs cache-off Locust experiment.
 STORY_CACHE_TTL = env.int('STORY_CACHE_TTL', default=0)
 
+# The make-thumbnail Cloud Function writes a resized copy of every JPEG/PNG
+# upload to `thumbnails/<original path>` in the media bucket. When enabled, the
+# API also returns that URL so list views can load the small image. Only
+# production on Cloud Storage turns this on; elsewhere no thumbnails exist.
+THUMBNAILS_ENABLED = env.bool('THUMBNAILS_ENABLED', default=False)
+THUMBNAIL_PREFIX = 'thumbnails/'
+
 # Pub/Sub e-mail: used by common.email_backend.PubSubEmailBackend.
 GCP_PROJECT_ID = env('GCP_PROJECT_ID', default='')
 EMAIL_PUBSUB_TOPIC = env('EMAIL_PUBSUB_TOPIC', default='email-events')

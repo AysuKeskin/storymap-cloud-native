@@ -33,6 +33,7 @@ if GS_BUCKET_NAME:
     GS_DEFAULT_ACL = None  # uniform bucket-level access
     GS_FILE_OVERWRITE = False
     MEDIA_URL = f'https://storage.googleapis.com/{GS_BUCKET_NAME}/'
+    THUMBNAILS_ENABLED = env.bool('THUMBNAILS_ENABLED', default=True)
 
 # ── Security headers ──────────────────────────────────────────────────────────
 

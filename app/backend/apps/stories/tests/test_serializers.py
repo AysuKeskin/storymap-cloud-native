@@ -6,7 +6,7 @@ import pytest
 from apps.stories.models import Story
 from apps.interactions.models import Like, SavedStory
 from apps.media.models import MediaItem, MediaType
-from apps.stories.serializers import FeedQuerySerializer, SearchQuerySerializer, StoryDetailSerializer, StoryFeedSerializer, StoryMapGeoJSONSerializer, StorySerializer, TimelineQuerySerializer
+from apps.stories.serializers import FeedQuerySerializer, SearchQuerySerializer, StoryDetailSerializer, StoryFeedSerializer, StoryMapGeoJSONSerializer, StorySerializer, StoryTimelineSerializer, TimelineQuerySerializer
 from apps.tags.models import StoryTag, Tag
 from apps.users.models import User
 
@@ -902,3 +902,60 @@ class TestStoryDetailSerializerTemporalCoverage:
         data = StoryDetailSerializer(story).data
         assert data['temporal_coverage'] == '1990-05-12T14:30'
         assert data['temporal_coverage_iso'] == '1990-05-12T14:30'
+
+
+# ── Thumbnail URLs (make-thumbnail Cloud Function output) ─────────────────────
+
+@pytest.mark.django_db
+class TestThumbnailUrls:
+    def _story_with(self, file_name, media_type=MediaType.IMAGE):
+        story = make_story(user=make_user())
+        MediaItem.objects.create(
+            story=story, media_type=media_type, file_size=1024,
+            original_filename=file_name.rsplit('/', 1)[-1], order=0, file=file_name,
+        )
+        return story
+
+    def test_disabled_by_default(self):
+        story = self._story_with('stories/2024/01/photo.jpg')
+        assert StoryDetailSerializer(story).data['media_items'][0]['thumbnail_url'] is None
+        assert StoryTimelineSerializer(story).data['photo_thumbnail_url'] is None
+
+    def test_points_to_thumbnails_prefix_when_enabled(self, settings):
+        settings.THUMBNAILS_ENABLED = True
+        story = self._story_with('stories/2024/01/photo.jpg')
+        item = StoryDetailSerializer(story).data['media_items'][0]
+        assert item['thumbnail_url'].endswith('thumbnails/stories/2024/01/photo.jpg')
+        assert item['url'].endswith('stories/2024/01/photo.jpg')
+        timeline = StoryTimelineSerializer(story).data
+        assert timeline['photo_thumbnail_url'] == item['thumbnail_url']
+
+    def test_png_gets_a_thumbnail(self, settings):
+        settings.THUMBNAILS_ENABLED = True
+        story = self._story_with('stories/2024/01/scan.PNG')
+        assert StoryTimelineSerializer(story).data['photo_thumbnail_url'].endswith('thumbnails/stories/2024/01/scan.PNG')
+
+    def test_other_image_types_get_none(self, settings):
+        settings.THUMBNAILS_ENABLED = True
+        story = self._story_with('stories/2024/01/photo.webp')
+        assert StoryTimelineSerializer(story).data['photo_thumbnail_url'] is None
+        assert StoryTimelineSerializer(story).data['photo_url'].endswith('photo.webp')
+
+    def test_video_gets_none(self, settings):
+        settings.THUMBNAILS_ENABLED = True
+        story = self._story_with('stories/2024/01/clip.mp4', media_type=MediaType.VIDEO)
+        assert StoryDetailSerializer(story).data['media_items'][0]['thumbnail_url'] is None
+
+    def test_no_image_gives_none(self, settings):
+        settings.THUMBNAILS_ENABLED = True
+        story = make_story(user=make_user())
+        data = StoryTimelineSerializer(story).data
+        assert data['photo_url'] is None and data['photo_thumbnail_url'] is None
+
+    def test_absolute_when_request_in_context(self, settings):
+        from rest_framework.test import APIRequestFactory  # noqa: PLC0415
+        settings.THUMBNAILS_ENABLED = True
+        story = self._story_with('stories/2024/01/photo.jpg')
+        request = APIRequestFactory().get('/')
+        data = StoryTimelineSerializer(story, context={'request': request}).data
+        assert data['photo_thumbnail_url'].startswith('http')
