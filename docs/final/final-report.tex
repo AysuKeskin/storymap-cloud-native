@@ -228,7 +228,11 @@ Cloud NAT + Router & Outbound only &
         authenticates as the \code{storymap-api} service account through
         Workload Identity, so no key files exist in the cluster. The bucket's
         \emph{finalize} event (delivered by Eventarc) starts
-        \code{make-thumbnail}.
+        \code{make-thumbnail}, which writes the small copy a few seconds
+        later. The API returns its URL next to the original, and the timeline
+        cards load the thumbnail (about 3\,KB instead of 38\,KB for a
+        1600$\times$1000 test photo), falling back to the original while the
+        thumbnail does not exist yet.
   \item \textbf{Asynchronous e-mail.} A custom Django e-mail backend
         (\code{PubSubEmailBackend}) publishes a small JSON message to
         \code{email-events} and returns at once. \code{send-email} then calls
@@ -776,8 +780,6 @@ during the experiment sessions (on-demand e2-standard-4, about
         continue without the cache when Redis is unavailable.
   \item \textbf{Plain HTTP.} A Google-managed certificate on the Ingress would
         add TLS.
-  \item \textbf{Thumbnails} are generated but the frontend does not yet use
-        them; serving them in the feed would reduce image download size.
   \item Each configuration was measured once (two runs of the same setting,
         E2a and E3b, agreed closely). More repetitions would give confidence
         intervals.
