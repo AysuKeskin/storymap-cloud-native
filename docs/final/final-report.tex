@@ -1,0 +1,823 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------- packages ----------
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{fontspec}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{float}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{gblue}{HTML}{1A73E8}
+\definecolor{ggray}{HTML}{5F6368}
+\hypersetup{colorlinks=true, urlcolor=gblue, linkcolor=black}
+
+\titleformat{\section}{\Large\bfseries\color{gblue}}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{1.2em}{0.5em}
+\titlespacing*{\subsection}{0pt}{0.9em}{0.35em}
+
+\setlength{\parindent}{0pt}
+\sloppy
+\setlength{\emergencystretch}{3em}
+\setlength{\parskip}{0.5em}
+\setlist{itemsep=0.15em, topsep=0.3em}
+\renewcommand{\arraystretch}{1.25}
+\captionsetup{font=small, labelfont=bf}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\graphicspath{{./}{figures/}}
+
+% ---------- document ----------
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries\color{gblue} CMPE 48A Term Project -- Final Report\par}
+  \vspace{0.4em}
+  {\large Cloud-Native Deployment of \emph{Local History Story Map} on Google Cloud Platform\par}
+  \vspace{0.3em}
+  {\color{ggray} Aysu Keskin \quad·\quad Musa Kaan Güney \quad·\quad December 2026\par}
+  \vspace{0.3em}
+  {\color{gblue}\rule{\linewidth}{1pt}}
+\end{center}
+
+\textbf{Repository:} \url{https://github.com/AysuKeskin/storymap-cloud-native}\\
+\textbf{Live system:} \url{http://34.144.254.45} (turned off between work sessions to save credit)
+
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{Introduction}
+
+\emph{Local History Story Map} is a web platform where users discover and
+publish location-based community stories through a map, a feed, a timeline and
+keyword search. The application (Django REST API, React frontend, MySQL) was
+written earlier in the CMPE~354 course
+(\url{https://github.com/bounswe/bounswe2026group4}). This project took the
+application, which previously ran on a single host with Docker Compose, and
+redesigned and deployed it as a cloud-native system on Google Cloud Platform.
+Everything under \code{terraform/}, \code{k8s/}, \code{functions/},
+\code{locust/}, \code{scripts/} and \code{docs/}, and the cloud-related changes
+in \code{app/}, are new work for this course.
+
+Table~\ref{tab:reqs} maps the project requirements to our implementation.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{L{4.6cm}Y}
+\toprule
+\textbf{Requirement} & \textbf{Implementation} \\
+\midrule
+Containerised workloads on Kubernetes, deployed in a scalable manner &
+  GKE Standard cluster. \code{api} (Django + Gunicorn) Deployment with HPA
+  2--8 pods, \code{frontend} (nginx) Deployment with HPA 1--3 pods, \code{redis}
+  Deployment, database migration as a Kubernetes Job. Node pool with cluster
+  autoscaler (2--3 nodes). \\
+Virtual machines with a functional role &
+  \code{mysql-vm}: MySQL 8.0 on a Compute Engine VM with a private IP. It holds
+  all application data. A second VM, \code{locust-vm}, generates load from a
+  separate project. \\
+Serverless functions (Cloud Functions) &
+  \code{make-thumbnail} (Cloud Storage trigger) and \code{send-email}
+  (Pub/Sub trigger), both 2nd-gen Cloud Functions in Python 3.12. \\
+Performance evaluation with Locust &
+  Seven reported experiments (E0--E3): HPA limit, step load, HPA on/off,
+  cache on/off. Section~\ref{sec:perf}. \\
+Stay within the \$300 trial credit &
+  About \$23.5 used by 6 December (Section~\ref{sec:cost}). \\
+Bonus: Terraform &
+  All 82 resources of the system project, and the load-generator VM in the
+  partner project, are created with Terraform. \\
+\bottomrule
+\end{tabularx}
+\caption{Project requirements and how they are met.}
+\label{tab:reqs}
+\end{table}
+
+% ============================================================
+\section{Cloud Architecture}
+
+\subsection{Overview}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{architecture.pdf}
+  \caption{Deployed architecture. The system runs in one GCP project
+  (blue dashed box) created with Terraform. The GKE nodes and the MySQL VM run
+  in a private VPC without public IPs; Cloud NAT gives them outbound-only
+  internet access. The load balancer is the only inbound path. The load
+  generator runs in a separate project and reaches the system only through the
+  public IP, like real users.}
+  \label{fig:arch}
+\end{figure}
+
+The system has four layers:
+\begin{itemize}
+  \item \textbf{Entry.} One external HTTP load balancer with a static IP,
+        created by the GKE Ingress, routes \code{/api/*} to the API and
+        everything else to the frontend.
+  \item \textbf{Compute (Kubernetes).} The React frontend and the Django API
+        run on GKE and scale with Horizontal Pod Autoscalers. A Redis pod is the
+        shared cache. Pods keep no state, so they can be added or removed at any
+        time.
+  \item \textbf{Data (VM + storage).} MySQL runs on a Compute Engine VM. User
+        media is stored in a Cloud Storage bucket and downloaded by browsers
+        directly from the bucket.
+  \item \textbf{Background (serverless).} Two Cloud Functions create image
+        thumbnails and send e-mails, so this slow work never delays an API
+        response.
+\end{itemize}
+
+\subsection{Components}
+
+{\small
+\begin{longtable}{L{2.8cm}L{4.0cm}L{8.2cm}}
+\toprule
+\textbf{Component} & \textbf{GCP service / configuration} & \textbf{Role} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Component} & \textbf{GCP service / configuration} & \textbf{Role} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Load balancer & External Application LB (GKE Ingress), static IP
+  \code{34.144.254.45}, backend timeout 60\,s &
+  Single public entry point. Container-native load balancing (NEG): the LB
+  sends traffic directly to pod IPs and health-checks the pods
+  (\code{/api/healthz/} on port 8000, \code{/healthz} on 8080). \\
+GKE cluster & Zonal Standard cluster, private nodes, Workload Identity;
+  node pool 2--3 $\times$ e2-standard-2 &
+  Runs all containers. A zonal cluster is covered by the GKE free tier, so
+  there is no management fee. Nodes have no public IP. \\
+\code{api} & Deployment, HPA 2--8 pods at 60\,\% CPU; pod request 250m CPU /
+  512\,Mi, limit 1 CPU / 1280\,Mi &
+  Django REST API on Gunicorn (\code{gthread}, 3 workers $\times$ 2 threads,
+  keep-alive 620\,s). Main scaling target and focus of the experiments. \\
+\code{frontend} & Deployment, HPA 1--3 pods; request 50m / 64\,Mi &
+  Unprivileged nginx serving the compiled React app on port 8080, with
+  gzip, long-lived caching of hashed assets and SPA fallback. \\
+\code{redis} & Deployment (1 pod) + ClusterIP Service, \code{maxmemory 200mb},
+  LRU eviction, PodDisruptionBudget &
+  Shared cache for anonymous map/feed/timeline responses (30\,s TTL,
+  invalidated on writes), DRF rate-limit counters, geocoding results (24\,h)
+  and a cluster-wide 1\,req/s lock for the Nominatim geocoding API. \\
+\code{migrate} & Kubernetes Job &
+  Runs \code{manage.py migrate} once per deployment, so API pods never run
+  migrations concurrently. \\
+\code{mysql-vm} & Compute Engine e2-medium, Ubuntu 22.04, 20\,GB pd-balanced,
+  fixed private IP \code{10.10.0.10}, daily snapshots kept 7 days &
+  MySQL 8.0. Port 3306 is open only to the subnet and the pod range. The
+  startup script installs MySQL and creates the database user with the password
+  from Secret Manager. \\
+Media bucket & Cloud Storage \code{<project>-media}, public read &
+  Uploaded story images, audio and video, and generated thumbnails. \\
+\code{make-thumbnail} & Cloud Function (gen 2), trigger
+  \code{object.finalized} on the media bucket, 512\,MB, max 5 instances &
+  For every new JPEG/PNG, writes a version of at most 400$\times$400\,px
+  under \code{thumbnails/}. Skips objects in that prefix, so its own output
+  does not trigger it again. \\
+\code{email-events} & Pub/Sub topic, 24\,h message retention &
+  Queue between the API and e-mail delivery (verification and
+  password-reset e-mails). \\
+\code{send-email} & Cloud Function (gen 2), Pub/Sub trigger with retry,
+  256\,MB, max 3 instances &
+  Sends the message through the Resend e-mail API. Errors on the provider side
+  (5xx, timeout) raise an exception so Pub/Sub retries; invalid messages (4xx)
+  are logged and dropped. \\
+Artifact Registry & Docker repository \code{storymap} &
+  \code{api} and \code{frontend} images, built with Cloud Build. \\
+Secret Manager & \code{django-secret-key}, \code{mysql-app-password},
+  \code{mysql-root-password}, \code{resend-api-key} &
+  Passwords are generated by Terraform. The Resend key is added by hand, so it
+  never appears in the Terraform state. \\
+Cloud NAT + Router & Outbound only &
+  Internet access for the private nodes and the VM (Nominatim, package
+  installs). \\
+\code{locust-vm} & Compute Engine e2-standard-4 in the partner's project &
+  Load generator, created only for experiments. \\
+\end{longtable}
+}
+
+\subsection{Interactions}
+
+\begin{enumerate}
+  \item \textbf{Read path.} Browser $\rightarrow$ load balancer
+        $\rightarrow$ \code{api} pod. For anonymous map, feed and timeline
+        requests the API first looks in Redis. On a miss it queries MySQL and
+        stores the response for 30\,s. Cache keys contain a version number that
+        is increased whenever a story or media item is saved or deleted, so a
+        new story appears immediately. The API returns media URLs, and the
+        browser downloads the files directly from Cloud Storage, so media
+        traffic never passes through the pods.
+  \item \textbf{Write path with media.} The API writes the story to MySQL and
+        streams the file to the bucket with \code{django-storages}. It
+        authenticates as the \code{storymap-api} service account through
+        Workload Identity, so no key files exist in the cluster. The bucket's
+        \emph{finalize} event (delivered by Eventarc) starts
+        \code{make-thumbnail}.
+  \item \textbf{Asynchronous e-mail.} A custom Django e-mail backend
+        (\code{PubSubEmailBackend}) publishes a small JSON message to
+        \code{email-events} and returns at once. \code{send-email} then calls
+        Resend. A slow or failing e-mail provider no longer affects API latency.
+  \item \textbf{Scaling.} The HPA adds \code{api} pods when the average CPU
+        exceeds 60\,\% of the pods' request, and removes them after a 120\,s
+        stabilisation window. If a pod cannot be scheduled, the cluster
+        autoscaler can add a third node.
+  \item \textbf{Access to Google services.} Private Google Access on the
+        subnet lets the private nodes pull images from Artifact Registry and
+        reach Cloud Storage, Pub/Sub and Secret Manager without public IPs.
+\end{enumerate}
+
+\subsection{Security and least privilege}
+
+Each workload has its own service account with only the roles it needs:
+\code{storymap-api} can write objects to the media bucket and publish to
+\code{email-events}; \code{storymap-functions} can write to the media bucket,
+read only the \code{resend-api-key} secret and receive Eventarc events;
+\code{gke-nodes} can only pull images and write logs and metrics;
+\code{mysql-vm} can read its secrets. The database and the nodes have no public
+IPs, and SSH is possible only through Identity-Aware Proxy.
+
+\subsection{Changes to the application}
+
+\begin{enumerate}
+  \item Media storage moved from the local disk to Cloud Storage, which makes
+        the API stateless.
+  \item The per-process in-memory cache was replaced by Redis, which also
+        makes rate limits and the Nominatim lock work across all pods.
+  \item E-mail is sent through Pub/Sub and a Cloud Function.
+  \item All configuration comes from a ConfigMap and from Secrets filled from
+        Secret Manager; migrations run as a Job.
+  \item The API is served under \code{/api/} (the GKE Ingress cannot rewrite
+        paths), and a \code{/api/healthz/} endpoint answers before host
+        checking so that load-balancer health checks pass.
+  \item Rate limiting uses the client IP from \code{X-Forwarded-For} instead of
+        the load balancer's address (Section~\ref{sec:lessons}).
+\end{enumerate}
+
+% ============================================================
+\section{Deployment Process}
+\label{sec:deploy}
+
+The full instructions are in \code{README.md}, \code{terraform/README.md} and
+\code{locust/README.md}. From an empty GCP project the system is deployed with
+four commands.
+
+\textbf{Prerequisites.} A GCP project with billing, the \code{gcloud} CLI with
+\code{gke-gcloud-auth-plugin}, \code{kubectl}, Terraform $\geq$ 1.6, and a GCS
+bucket for the Terraform state.
+
+\begin{enumerate}
+  \item \textbf{Infrastructure} -- \code{cd terraform \&\& terraform init \&\&
+        terraform apply}. Creates the enabled APIs, the VPC, subnet with
+        secondary ranges for pods and services, Cloud Router + NAT, firewall
+        rules, the private GKE cluster and node pool, \code{mysql-vm} with its
+        snapshot policy, Secret Manager secrets with generated passwords, the
+        media and function-source buckets, the Pub/Sub topic, Artifact
+        Registry, the static IP, all service accounts and IAM bindings, both
+        Cloud Functions (zipped from \code{functions/}) and the billing budget
+        with alerts at every 10\,\% of the credit. The Resend API key is then
+        added once with \code{gcloud secrets versions add resend-api-key}.
+  \item \textbf{Images} -- \code{scripts/build-images.sh}. Cloud Build builds
+        the \code{api} and \code{frontend} images (\code{app/cloudbuild.yaml}),
+        pushes them to Artifact Registry and pins the new tag in
+        \code{k8s/kustomization.yaml}. Building in Cloud Build guarantees the
+        same CPU architecture as the nodes.
+  \item \textbf{Kubernetes} -- \code{scripts/deploy.sh}. Gets cluster
+        credentials, creates the namespace, creates the \code{api-secrets}
+        Secret from Secret Manager, applies all manifests with
+        \code{kubectl apply -k k8s} (ConfigMap, ServiceAccount with the
+        Workload Identity annotation, Deployments, Services, HPAs,
+        PodDisruptionBudget, Ingress and BackendConfig), runs the migration
+        Job and waits for it, waits for the rollouts and prints the public IP.
+        Rolling updates use \code{maxSurge 1, maxUnavailable 0} and a 15\,s
+        \code{preStop} delay, so a deployment causes no errors.
+  \item \textbf{Test data} -- \code{scripts/seed-loadtest.sh}. Loads 200 users
+        and 2{,}000 stories for the load tests.
+\end{enumerate}
+
+\textbf{Load generator.} In the partner's project,
+\code{cd terraform/loadtest \&\& terraform apply} creates \code{locust-vm}
+(e2-standard-4). Locust is installed on it and started with
+\code{locust/run\_experiment.sh}.
+
+\textbf{Turning the system off.} \code{terraform apply
+-var gke\_nodes\_enabled=false -var mysql\_running=false} removes the node pool
+and stops the VM. The cluster, disks, data and configuration stay, and
+\code{terraform apply} brings everything back in about 10 minutes. We used this
+after every work session. \code{terraform destroy} removes everything at the
+end.
+
+% ============================================================
+\section{Performance Evaluation}
+\label{sec:perf}
+
+\subsection{Experiment design}
+
+\textbf{Load generator.} Locust on \code{locust-vm} (e2-standard-4,
+us-central1) in a separate project, so the generator neither uses the 8 vCPUs
+of the system account nor competes for CPU with the system it measures. It
+reaches the system only through the public load-balancer IP.
+
+\textbf{User model} (\code{locust/locustfile.py}). Each simulated user waits
+2--6\,s between actions (think time), like a person reading a page.
+\begin{itemize}
+  \item \textbf{Visitor} (70\,\%, anonymous): map (weight 4), feed (3),
+        timeline (2), story detail (3, half of the time with comments),
+        search (1), tag page (1).
+  \item \textbf{Member} (30\,\%, logged in): logs in at start and refreshes the
+        token every 13 minutes; map (4), personalised feed (4, never cached),
+        story detail (3), timeline (1), search (1), like/unlike (2),
+        comment (1), notifications (1), profile (1), publishing a story (rare).
+  \item Map areas (random city bounding boxes and zoom levels), year filters
+        and pages are randomised, so the cache sees a realistic mix of hits and
+        misses.
+\end{itemize}
+
+\textbf{Variables.}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{L{3.2cm}Y}
+\toprule
+Independent (set) & number of concurrent users; HPA on/off; HPA maximum pods;
+  response cache on/off \\
+Dependent (measured) & throughput (requests/s); response time p50/p95/p99;
+  error rate; number of API pods and nodes; API CPU and memory; node CPU;
+  MySQL VM CPU \\
+Controlled & 2 nodes (e2-standard-2); same pod sizes; same MySQL VM; same
+  re-seeded data (200 users, 2{,}000 stories); same user mix and think time;
+  same region; raised rate limits; HPA target 60\,\%. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Experiments.} Each experiment changes exactly one setting.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{L{1.1cm}Y L{2.6cm}L{2.6cm}L{1.6cm}L{1.8cm}}
+\toprule
+\textbf{Run} & \textbf{Question} & \textbf{Users} & \textbf{HPA} & \textbf{Cache} & \textbf{Duration} \\
+\midrule
+E0a & How many pods should HPA allow? & 200 & \textbf{2--4 pods} & off & 10\,min \\
+E0b &  & 200 & \textbf{2--10 pods} & off & 10\,min \\
+E1  & Where does the system saturate? & 25$\rightarrow$400 in 6 steps & 2--8 pods & off & 3\,min/step \\
+E2a & Does autoscaling help? & 200 & 2--8 pods & off & 10\,min \\
+E2b &  & 200 & \textbf{fixed 2 pods} & off & 10\,min \\
+E3a & Does the cache help? & 200 & 2--8 pods & \textbf{on (30\,s)} & 10\,min \\
+E3b &  & 200 & 2--8 pods & off & 10\,min \\
+\bottomrule
+\end{tabularx}
+\caption{Experiment matrix. E0, E1 and E2 run with the response cache off,
+so that requests reach Django and MySQL and CPU-based autoscaling is visible;
+E3 isolates the cache.}
+\end{table}
+
+\textbf{Measurement.}
+\begin{itemize}
+  \item Locust writes response times, throughput and failures every second
+        (\code{locust\_stats\_history.csv}).
+  \item \code{locust/collect\_metrics.py} records API pods, HPA CPU, pod CPU
+        and memory and the number of nodes every 10\,s with \code{kubectl}.
+  \item \code{locust/fetch\_gcp\_metrics.py} reads MySQL VM CPU and
+        load-balancer metrics from Cloud Monitoring after the run.
+  \item \code{locust/analysis/plot.py} aligns the files by UTC time and draws
+        the charts. Summary values use the \emph{steady state}: for constant
+        runs the first 2 minutes (ramp-up and the login burst) are skipped;
+        for E1 the first 30\,s of each step. Percentiles are the median of the
+        per-second values in that window.
+  \item Between runs we waited until the API was back at 2 pods, and before
+        every run we checked the node count and the configuration with a
+        checklist.
+\end{itemize}
+
+\subsection{E0 -- How many API pods should the HPA allow?}
+
+In Phase 1 we chose a maximum of 8 pods from the vCPU budget. Before the main
+experiments we tested this choice by changing only the HPA maximum: E0a allows
+4 pods and E0b 10 pods. The fixed-2-pod and 8-pod results in the comparison are
+the E2 runs (Section~\ref{sec:e2}), which use the same 200 users and the same
+configuration.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{e0-compare/compare.png}
+  \caption{HPA maximum 2 (fixed), 4, 8 and 10 pods, 200 users each: p95
+  response time, throughput and API replicas over time.}
+  \label{fig:hpamax}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{HPA maximum} & \textbf{Pods running} & \textbf{req/s} & \textbf{p50} & \textbf{p95} & \textbf{p99} & \textbf{API CPU} \\
+\midrule
+fixed 2 (E2b)        & 2 & 47.9 & 330 ms & 1{,}700 ms & 2{,}000 ms & 1.65 cores \\
+max 4 (E0a)          & 4 & 51.0 & 120 ms & 950 ms   & 1{,}500 ms & 2.03 cores \\
+\textbf{max 8 (E2a)} & 8 & 53.3 & 64 ms  & \textbf{340 ms} & 610 ms & 1.98 cores \\
+max 10 (E0b)         & 9 (+1 pending) & 52.5 & 82 ms & 540 ms & 1{,}100 ms & 2.15 cores \\
+\bottomrule
+\end{tabular}
+\caption{HPA limit comparison (\code{e0-compare/compare\_summary.csv}).
+E0a had 0 failures in 29{,}489 requests; E0b had 3 in 29{,}605.}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{4 pods:} the same total CPU as 8 pods (2.03 cores), but p95
+        was almost three times higher (950\,ms). The limiting factor is the
+        number of requests that can be processed at the same time (24 vs.\ 48
+        slots), not CPU; E2 explains this in detail.
+  \item \textbf{10 pods:} only 9 pods fitted on the two nodes; the tenth
+        stayed \emph{Pending} because the scheduler places pods by their CPU
+        request, and the nodes' allocatable CPU (about 1.93 cores each, minus
+        system pods) was used up. Since nodes were fixed at 2 during the
+        experiments, no node was added. The result was slightly worse than 8:
+        9 pods are split 4 + 5 across the nodes, so the pods on the busier node
+        get less CPU while the load balancer sends every pod the same share of
+        traffic; more Gunicorn processes on the same CPU also add contention.
+        These are single runs, so part of this difference may be noise, but
+        there is clearly no gain.
+  \item \textbf{Decision:} a maximum of 8 pods is the best setting for two
+        nodes, and all following experiments (E1--E3) use it.
+\end{itemize}
+
+\subsection{E1 -- Step load: where does the system saturate?}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{e1-step/by_users.png}
+  \caption{E1 summary per load level: throughput, p50/p95 response time and
+  the number of API pods.}
+  \label{fig:e1users}
+\end{figure}
+
+\begin{table}[H]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rrrrrrrrr}
+\toprule
+\textbf{Users} & \textbf{req/s} & \textbf{p50} & \textbf{p95} & \textbf{p99} & \textbf{API pods} & \textbf{API CPU} & \textbf{Node CPU} & \textbf{MySQL CPU} \\
+\midrule
+25  & 6.7  & 40 ms  & 160 ms   & 300 ms    & 5 & 0.56 cores & 20 \% & 15 \% \\
+50  & 13.7 & 41 ms  & 140 ms   & 230 ms    & 4 & 0.56 cores & 23 \% & 20 \% \\
+100 & 26.6 & 45 ms  & 170 ms   & 310 ms    & 7 & 1.25 cores & 41 \% & 31 \% \\
+200 & 53.1 & 65 ms  & 390 ms   & 735 ms    & 8 & 2.17 cores & 66 \% & 54 \% \\
+300 & 74.0 & 180 ms & 1{,}700 ms & 2{,}400 ms & 8 & 3.08 cores & 91 \% & 76 \% \\
+400 & 66.6 & 440 ms & 9{,}600 ms & 12{,}000 ms & 8 & 3.05 cores & 91 \% & 73 \% \\
+\bottomrule
+\end{tabular}
+\caption{E1 steady-state values per step (\code{e1-step/summary\_by\_users.csv}).
+API pods is the maximum during the step. 5 failures in 42{,}996 requests
+(0.01\,\%).}
+\label{tab:e1}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\linewidth]{e1-step/timeseries.png}
+  \caption{E1 over time: users (dashed) and throughput; response-time
+  percentiles; error rate; API pods, nodes and API CPU as a percentage of the
+  pods' CPU request (dashed line: HPA target 60\,\%).}
+  \label{fig:e1time}
+\end{figure}
+
+\textbf{Observations and explanation.}
+\begin{itemize}
+  \item \textbf{Throughput grows linearly up to 300 users, then falls.}
+        Locust users form a closed loop: each user waits for the response,
+        then thinks 2--6\,s (4\,s on average). Throughput is therefore
+        approximately $\text{users} / (4\,\text{s} + \text{response time})$:
+        200 users $\rightarrow$ $\approx$\,50 req/s, as measured. At 400 users
+        the expected value would be about 100 req/s, but we measured 66.6:
+        response times grew so much that users spent their time waiting, which
+        is the clearest sign of saturation.
+  \item \textbf{Response times stay low until 200 users.} p95 stays at
+        140--170\,ms up to 100 users and 390\,ms at 200. At 300 users it is
+        1.7\,s and at 400 users 9.6\,s. No requests failed: requests queued in
+        Gunicorn instead of being rejected, and even the slowest stayed under
+        the 60\,s load-balancer timeout.
+  \item \textbf{The HPA follows the load.} API pods went to 4 at 50 users, 7 at
+        100 and the maximum of 8 from 200 users. The early jump to 5 pods at 25
+        users is caused by the login burst at the start: 30\,\% of users log in,
+        and each Argon2 password check costs a lot of CPU, so CPU briefly
+        reached 126\,\% of the request. Because the HPA works on metrics that
+        are about a minute old, it scaled up and then back to 2 when the burst
+        was over.
+  \item \textbf{The bottleneck chain.} At 300 users all 8 pods run, the pods
+        use 3.08 cores although they reserve only $8 \times 0.25 = 2$ cores,
+        and the two nodes are at 91\,\% CPU. The cluster autoscaler adds nodes
+        only when a pod cannot be scheduled, and it decides by \emph{requested}
+        CPU, not real use. On paper there was still room, so no third node was
+        added. The next resource in line is the database: MySQL was already at
+        76\,\% CPU. More API capacity alone would soon move the bottleneck to
+        MySQL, which is why caching matters (E3).
+  \item The short latency peaks at the start of each step are new users
+        logging in (Argon2) while the HPA is still catching up.
+\end{itemize}
+
+\textbf{Capacity.} With 2 nodes, the system serves about 200 concurrent users
+(53 req/s) with p95 below 400\,ms and degrades gracefully, without errors, up
+to 400 users.
+
+\subsection{E2 -- Does horizontal autoscaling help?}
+\label{sec:e2}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{e2-compare/compare.png}
+  \caption{E2: 200 users with HPA (2--8 pods) and with a fixed 2 pods.}
+  \label{fig:e2}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+\textbf{Run} & \textbf{req/s} & \textbf{p50} & \textbf{p95} & \textbf{p99} & \textbf{Errors} & \textbf{Pods} & \textbf{API CPU} & \textbf{MySQL CPU} \\
+\midrule
+E2a HPA 2--8   & 53.3 & 64 ms  & 340 ms   & 610 ms   & 0.01 \% & 8 & 1.98 cores & 55.9 \% \\
+E2b fixed 2    & 47.9 & 330 ms & 1{,}700 ms & 2{,}000 ms & 0.01 \% & 2 & 1.65 cores & 52.5 \% \\
+\bottomrule
+\end{tabular}
+\caption{E2 steady-state results (\code{e2-compare/compare\_summary.csv}).}
+\end{table}
+
+With the HPA, the API grew from 2 to 8 pods in about one minute and p95 stayed
+at 340\,ms. With 2 fixed pods, p95 was 1.7\,s, five times higher, and the
+median was five times higher too.
+
+\textbf{Why?} The total CPU used was not very different (1.98 vs.\ 1.65 cores),
+because both runs share the same two nodes. The main difference is how many
+requests can be processed \emph{at the same time}. Each pod runs
+3 workers $\times$ 2 threads = 6 concurrent requests, so 2 pods can process 12
+requests at once and 8 pods 48. With 2 pods, requests waited in Gunicorn's
+queue. In addition, each pod has a limit of 1 CPU, so 2 pods can never use more
+than 2 cores, and they were throttled at that limit. With 8 pods the same nodes'
+idle CPU could be used.
+
+\textbf{Why no errors?} Queued requests wait instead of failing: the p99 of
+2\,s is far below the 60\,s load-balancer timeout, and memory stayed under the
+limits. Users of a closed loop also send fewer requests when the server is slow
+(47.9 vs.\ 53.3 req/s), so the load limits itself. The cost of having no
+autoscaling is slower pages, not failed ones.
+
+\subsection{E3 -- Does the Redis cache help?}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{e3-compare/compare.png}
+  \caption{E3: 200 users with HPA 2--8, response cache on (30\,s TTL) and off.}
+  \label{fig:e3}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Metric} & \textbf{Cache on (E3a)} & \textbf{Cache off (E3b)} & \textbf{Change} \\
+\midrule
+p95 response time   & 140 ms     & 290 ms     & $-52$\,\% \\
+p99 response time   & 300 ms     & 540 ms     & $-44$\,\% \\
+Median response time & 41 ms     & 59 ms      & $-31$\,\% \\
+API CPU (all pods)  & 1.46 cores & 1.98 cores & $-26$\,\% \\
+MySQL VM CPU        & 43.3 \%    & 55.0 \%    & $-21$\,\% \\
+Throughput          & 54.1 req/s & 54.0 req/s & $\approx 0$ \\
+Failures            & 3 / 31{,}443 & 2 / 30{,}552 & \\
+\bottomrule
+\end{tabular}
+\caption{E3 steady-state results (\code{e3-compare/compare\_summary.csv}).
+The cache-off result agrees with E2a, which used the same configuration
+(p95 340\,ms), so the measurement is repeatable.}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Faster responses.} Anonymous map, feed and timeline responses
+        are served from Redis instead of being rebuilt from MySQL, so the
+        slowest requests became twice as fast. Over the whole run the median
+        of the map endpoint fell from 97\,ms to 45\,ms.
+  \item \textbf{More headroom.} The API used 26\,\% less CPU and MySQL 21\,\%
+        less. Since MySQL was the next bottleneck in E1, the cache directly
+        increases the load the system can take.
+  \item \textbf{Same throughput.} Because users think 2--6\,s between pages, a
+        faster server makes pages load faster but does not make users click
+        faster; throughput is determined by the number of users.
+  \item The gain is limited by design: members' personalised feeds are never
+        cached, and random map areas, filters and pages create many distinct
+        keys, which is realistic.
+\end{itemize}
+
+\subsection{Errors and validity of the results}
+
+Across all reported runs, failures were between 0 and 5 per run out of
+25{,}000--43{,}000 requests ($\leq 0.02$\,\%). They were isolated connection
+resets, a few 502 responses in the first minute while new pods were joining
+the load balancer, and a few 500 responses on like/unlike and
+comment writes. No run showed sustained errors.
+
+Three first runs were invalid and were repeated after fixing the cause; all
+numbers in this report come from the clean runs:
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{L{1.6cm}Y Y Y}
+\toprule
+\textbf{Run} & \textbf{What went wrong} & \textbf{Cause} & \textbf{Fix} \\
+\midrule
+E1, 1st & 277 $\times$ 401 errors after minute 15; one pod restarted &
+  Member tokens expire after 15 min; a strict liveness probe killed a busy pod &
+  Locust refreshes tokens at 13 min; tolerant liveness probe \\
+E2b, 1st & 224 users instead of 200 &
+  Locust with several worker processes overshot the user count while the
+  server was slow &
+  One Locust process; user count checked after every run \\
+E3b, 1st & Started on 3 nodes; about 1 min of 500 errors at the end &
+  The configuration change caused a rolling restart while 8 pods were running;
+  the extra pods did not fit, the autoscaler added a node and later removed
+  it, moving the only Redis pod &
+  Nodes fixed at 2 during experiments; Redis protected from eviction;
+  checklist before every run \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+An additional run with an HPA target of 80\,\% was started but not
+completed with full data, so it is not reported.
+
+\subsection{Problems found by testing and how the design changed}
+\label{sec:lessons}
+
+We deployed the Phase 1 design first. Smoke tests and the failed runs exposed
+weaknesses of the running system, which we fixed:
+
+{\small
+\begin{longtable}{L{3.6cm}L{5.3cm}L{5.6cm}}
+\toprule
+\textbf{Problem} & \textbf{Cause} & \textbf{Change} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Problem} & \textbf{Cause} & \textbf{Change} \\
+\midrule
+\endhead
+All visitors shared one 60/min rate limit (429 errors) &
+  Behind the load balancer Django saw every request with the LB's IP &
+  Real client IP from \code{X-Forwarded-For} (\code{NUM\_PROXIES=2});
+  configurable limits \\
+p99 of 33\,s and 502 errors &
+  Idle keep-alive connections from the LB blocked Gunicorn's sync workers &
+  \code{gthread} workers and a 620\,s keep-alive, longer than the LB's
+  600\,s \\
+Pods killed for memory (OOM) during many logins &
+  Argon2 needs $\sim$100\,MB per password check; 12 concurrent checks exceeded
+  the 768\,Mi limit &
+  3 workers $\times$ 2 threads (at most 6 checks, $\sim$600\,MB) and a
+  1{,}280\,Mi limit; 0 OOM kills afterwards \\
+p95 jumped to 5\,s when a pod was removed &
+  The LB still sent requests to a terminating pod &
+  15\,s \code{preStop} delay; a restart under load now causes 0 errors \\
+Healthy but busy pod restarted at 300+ users &
+  Liveness probe with 5\,s timeout and 3 failures &
+  10\,s timeout and 6 failures \\
+500 errors when a node was removed &
+  The single Redis pod was evicted; the API needs Redis for every request
+  (rate-limit counters) &
+  PodDisruptionBudget and \code{safe-to-evict: false} for Redis \\
+\end{longtable}
+}
+
+% ============================================================
+\section{Cost}
+\label{sec:cost}
+
+\textbf{Available credit.} The trial credit is TRY\,14{,}441 ($\approx$\,\$300,
+1\,USD $\approx$ 48.1\,TRY). A billing budget created by Terraform sends an
+alert at every 10\,\% of it.
+
+\textbf{Estimate.} With the GCP Pricing Calculator, running the
+system 24/7 for the 40 days of the project (960 hours) would cost about
+\$216. About three quarters of this is the GKE nodes and the MySQL VM, which are billed per hour:
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{Resource} & \textbf{Per month} & \textbf{40 days} \\
+\midrule
+GKE nodes, 2 $\times$ e2-standard-2 & \$97.84 & \$128.67 \\
+GKE management fee (zonal cluster, covered by free tier) & \$73.00 & \$0.00 \\
+mysql-vm e2-medium + disk + snapshots & \$26.71 & \$35.13 \\
+Load balancer (60\,GB) and internet egress (60\,GB) & \$30.42 & \$40.00 \\
+Cloud NAT & \$6.76 & \$8.89 \\
+Node disks, Cloud Storage, Artifact Registry & \$2.63 & \$3.46 \\
+Cloud Functions, Pub/Sub, Monitoring, Logging & free tier & \$0.00 \\
+\midrule
+\textbf{Total} & & \textbf{$\approx$\,\$216} \\
+\bottomrule
+\end{tabular}
+\caption{Always-on estimate (GCP Pricing Calculator, us-central1).}
+\end{table}
+
+\textbf{Assumed traffic.} Most of the cost is billed per hour, so it depends
+on uptime rather than on users. The traffic part is 60\,GB of load-balancer and
+egress traffic. With an average API response of 21.7\,KB (measured by Locust),
+this is about 69{,}000 requests per day, or roughly \textbf{1{,}000 visitors
+per day} at about 70 requests per 5-minute visit. Each additional 10\,GB costs
+only about \$2.
+
+\textbf{Actual spending.} % TODO: update with the final Billing report before submission
+According to the Billing report, the system project used
+\textbf{TRY\,1{,}130 $\approx$ \$23.5} by 6 December, including all
+experiments, which is \textbf{7.8\,\%} of the credit. The largest items were
+the GKE nodes and the MySQL VM, followed by Cloud NAT and the load balancer.
+The load generator ran in the partner's separate trial account; it ran only
+during the experiment sessions (on-demand e2-standard-4, about
+\$0.13 per hour).
+
+\textbf{What kept the cost low.}
+\begin{itemize}
+  \item The node pool was removed and the VM stopped after every work session
+        with one Terraform switch (Section~\ref{sec:deploy}); this is the main
+        reason the actual cost is about a tenth of the always-on estimate.
+  \item A zonal cluster, whose management fee is covered by the GKE free tier.
+  \item Self-hosted MySQL and Redis instead of Cloud SQL and Memorystore.
+  \item Serverless functions and Pub/Sub, which cost nothing at our volume.
+  \item The node pool is capped at 3 nodes, which also respects the trial's
+        8-vCPU limit (3 $\times$ 2 + 2 for the VM).
+\end{itemize}
+
+% ============================================================
+\section{Limitations and Future Work}
+
+\begin{itemize}
+  \item \textbf{MySQL on a single VM} is a single point of failure and the next
+        bottleneck (76\,\% CPU at 300 users). Next step: Cloud SQL with a read
+        replica, or a replica VM.
+  \item \textbf{CPU requests below real use.} Pods request 0.25 CPU but use
+        about 0.4 under load, so the cluster autoscaler never saw the
+        saturation in E1. Setting requests from the measured usage would let
+        the cluster add a third node.
+  \item \textbf{Single Redis pod.} It is protected from eviction, but if it
+        fails the API returns errors. Next step: Memorystore, or letting the API
+        continue without the cache when Redis is unavailable.
+  \item \textbf{Plain HTTP.} A Google-managed certificate on the Ingress would
+        add TLS.
+  \item \textbf{Thumbnails} are generated but the frontend does not yet use
+        them; serving them in the feed would reduce image download size.
+  \item Each configuration was measured once (two runs of the same setting,
+        E2a and E3b, agreed closely). More repetitions would give confidence
+        intervals.
+\end{itemize}
+
+% ============================================================
+\section{Conclusion}
+
+We deployed \emph{Local History Story Map} on GCP as a cloud-native system that
+combines Kubernetes (GKE with HPA and cluster autoscaling), a virtual machine
+(MySQL) and serverless functions (thumbnails and e-mail through Pub/Sub), all
+created with Terraform. Load tests with Locust showed that on two small nodes
+the system serves about 200 concurrent users with a p95 below 400\,ms and
+without errors, and degrades without errors up to 400 users. Autoscaling made
+the same load five times faster than a fixed deployment, mainly by adding
+concurrent request capacity; 8 pods was the best limit for our nodes; and the
+Redis cache halved the p95 and freed CPU on both the API and the database. The
+tests also exposed and helped us fix six weaknesses of the first deployment. The
+whole project used less than 10\,\% of the \$300 trial credit.
+
+% ============================================================
+\appendix
+\section{Repository Layout}
+
+\begin{tabularx}{\linewidth}{L{3.6cm}Y}
+\toprule
+\code{app/} & Application source (Django backend, React frontend, nginx),
+  Dockerfiles, Cloud Build configuration \\
+\code{terraform/} & System infrastructure; \code{terraform/loadtest/} for
+  \code{locust-vm} \\
+\code{k8s/} & Kubernetes manifests (kustomize) and the migration Job \\
+\code{functions/} & \code{make-thumbnail} and \code{send-email} with unit
+  tests \\
+\code{scripts/} & \code{build-images.sh}, \code{deploy.sh},
+  \code{seed-loadtest.sh}, \code{experiment-config.sh} \\
+\code{locust/} & Locustfile, load shapes, run and metric scripts, analysis,
+  raw results of every run \\
+\code{docs/} & Phase 1 and final reports, architecture diagram, demo
+  video script \\
+\bottomrule
+\end{tabularx}
+
+\end{document}
