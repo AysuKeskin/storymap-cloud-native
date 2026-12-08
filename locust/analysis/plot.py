@@ -180,17 +180,19 @@ def endpoint_table(result_dir):
     st.to_csv(os.path.join(result_dir, 'endpoints.csv'), index=False)
 
 
-def compare(dirs, labels, out):
+def compare(dirs, labels, out, start_min=0.0):
     os.makedirs(out, exist_ok=True)
     fig, ax = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
     colors = ['#1a73e8', '#ea4335', '#34a853', '#fbbc04']
     rows = []
     for d, label, c in zip(dirs, labels, colors):
         h, m, g = load(d)
-        ax[0].plot(h['elapsed_min'], h['95%'], color=c, label=label)
-        ax[1].plot(h['elapsed_min'], h['Requests/s'], color=c, label=label)
+        hp = h[h['elapsed_min'] >= start_min]  # --start-min: plot the steady state only
+        ax[0].plot(hp['elapsed_min'], hp['95%'], color=c, label=label)
+        ax[1].plot(hp['elapsed_min'], hp['Requests/s'], color=c, label=label)
         if m is not None:
-            ax[2].step(m['elapsed_min'], m['api_replicas'], where='post', color=c, label=label)
+            mp = m[m['elapsed_min'] >= start_min]
+            ax[2].step(mp['elapsed_min'], mp['api_replicas'], where='post', color=c, label=label)
         steady = h[h['elapsed_min'] >= min(2, h['elapsed_min'].max() / 5)]  # skip ramp-up
         row = {'run': label, 'rps': steady['Requests/s'].mean(), 'p50_ms': steady['50%'].median(),
                'p95_ms': steady['95%'].median(), 'p99_ms': steady['99%'].median(),
@@ -200,7 +202,8 @@ def compare(dirs, labels, out):
         if g is not None:
             row.update(mysql_cpu_pct=g['mysql_cpu_pct'].mean())
         rows.append(row)
-    ax[0].set_ylabel('p95 latency (ms)'); ax[0].set_title('p95 response time')
+    suffix = f' (from minute {start_min:g})' if start_min else ''
+    ax[0].set_ylabel('p95 latency (ms)'); ax[0].set_title('p95 response time' + suffix)
     ax[1].set_ylabel('Requests/s'); ax[1].set_title('Throughput')
     ax[2].set_ylabel('api pods'); ax[2].set_title('api replicas')
     ax[2].set_xlabel('Minutes since start')
@@ -220,8 +223,10 @@ if __name__ == '__main__':
     r = sub.add_parser('run'); r.add_argument('dir')
     c = sub.add_parser('compare'); c.add_argument('dirs', nargs='+')
     c.add_argument('--labels', nargs='+'); c.add_argument('--out', required=True)
+    c.add_argument('--start-min', type=float, default=0.0,
+                   help='plot only from this minute on (e.g. 2 to hide the ramp-up)')
     a = p.parse_args()
     if a.cmd == 'run':
         plot_run(a.dir)
     else:
-        compare(a.dirs, a.labels or [os.path.basename(d) for d in a.dirs], a.out)
+        compare(a.dirs, a.labels or [os.path.basename(d) for d in a.dirs], a.out, a.start_min)

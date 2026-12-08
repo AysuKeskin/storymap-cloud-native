@@ -33,16 +33,17 @@ and CPU-based autoscaling is visible; E3 isolates the effect of the cache.
 
 ## One-time setup
 
-**System owner (Aysu, has kubectl):**
+**System operator** (the project the app runs in, with `kubectl` access):
 
 ```bash
 cd terraform && terraform apply && cd ..            # nodes + MySQL on
 scripts/deploy.sh
 scripts/seed-loadtest.sh                            # 200 users, 2000 stories
-gcloud secrets versions access latest --secret loadtest-password   # send to Musa privately
+gcloud secrets versions access latest --secret loadtest-password   # share privately with the load-generator operator
 ```
 
-**Load generator owner (Musa, partner project):**
+**Load-generator operator** (a separate GCP project, so Locust does not share
+CPU or quota with the system under test):
 
 ```bash
 cd terraform/loadtest && terraform apply            # locust-vm
@@ -50,21 +51,21 @@ gcloud compute ssh locust-vm --zone us-central1-a --tunnel-through-iap
 # on the VM:
 git clone https://github.com/AysuKeskin/storymap-cloud-native && cd storymap-cloud-native/locust
 pip3 install -r requirements.txt
-export TARGET_HOST=http://34.144.254.45 LOCUST_PASSWORD='<from Aysu>'
+export TARGET_HOST=http://<load-balancer IP> LOCUST_PASSWORD='<loadtest-password>'
 ```
 
 ## Running an experiment
 
-Before each run (Aysu): set the configuration and let it settle for 1 minute.
-Start `collect_metrics.py` just before Musa starts Locust; both use UTC
+Before each run the system operator sets the configuration and lets it settle
+for 1 minute, then starts `collect_metrics.py` just before Locust is started; both use UTC
 timestamps, so the files line up in the plots.
 
 ```bash
-# Aysu — every session
+# system operator, every session
 scripts/experiment-config.sh loadtest               # raise per-IP rate limits
 ```
 
-| Experiment | Aysu: configuration | Musa: on locust-vm |
+| Experiment | System operator: configuration | Load generator: on locust-vm |
 |---|---|---|
 | E1 step | `experiment-config.sh cache off`, `hpa on` | `./run_experiment.sh e1-step step_load` (18 min) |
 | E2 HPA on | `cache off`, `hpa on` | `USERS=200 ./run_experiment.sh e2-hpa-on constant` (10 min) |
@@ -73,7 +74,7 @@ scripts/experiment-config.sh loadtest               # raise per-IP rate limits
 | E3 cache off | `cache off`, `hpa on` | `USERS=200 ./run_experiment.sh e3-cache-off constant` |
 
 ```bash
-# Aysu, in parallel with each run (stop with Ctrl-C after Locust finishes)
+# system operator, in parallel with each run (stop with Ctrl-C after Locust finishes)
 cd locust && python collect_metrics.py results/<name>/metrics.csv
 ```
 
@@ -82,17 +83,22 @@ about 2–5 minutes), so every run starts from the same state.
 
 ## Analysis
 
-Copy Musa's `results/<name>/` into the same folder as the metrics, then
+Copy the load generator's `results/<name>/` into the same folder as the metrics, then
 (wait ~5 minutes after the run, Cloud Monitoring data arrives late):
 
 ```bash
 pip install -r requirements.txt
 python fetch_gcp_metrics.py results/e1-step
 python analysis/plot.py run results/e1-step
-python analysis/plot.py compare results/e2-hpa-on results/e2-hpa-off \
-  --labels "HPA on" "HPA off" --out results/e2-compare
+python analysis/plot.py compare results/e2-hpa-on results/e2-hpa-off-r2 --start-min 2 \
+  --labels "HPA on (2-8 pods)" "HPA off (2 pods)" --out results/e2-compare
 python analysis/plot.py compare results/e3-cache-on results/e3-cache-off \
   --labels "cache on" "cache off" --out results/e3-compare
+# E0: HPA limits, plotted from minute 2 (ramp-up hidden)
+python analysis/plot.py compare results/e2-hpa-off-r2 results/e4-hpa-max4 \
+  results/e2-hpa-on results/e5-hpa-max10 \
+  --labels "fixed 2 (E2b)" "max 4 (E0a)" "max 8 (E2a)" "max 10 (E0b)" \
+  --out results/e0-compare --start-min 2
 ```
 
 Outputs: `timeseries.png`, `by_users.png`, `summary_by_users.csv`,

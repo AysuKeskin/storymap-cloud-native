@@ -94,7 +94,7 @@ At the end of the project: `terraform destroy`.
 
 ## Load-testing project (`loadtest/`)
 
-Runs in the partner's own project and account, with local state:
+Runs in a separate project and account from the system, with local state:
 
 ```bash
 cd terraform/loadtest

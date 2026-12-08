@@ -98,8 +98,8 @@ Performance evaluation with Locust &
 Stay within the \$300 trial credit &
   About \$23.5 used by 6 December (Section~\ref{sec:cost}). \\
 Bonus: Terraform &
-  All 82 resources of the system project, and the load-generator VM in the
-  partner project, are created with Terraform. \\
+  All 82 resources of the system project, and the load-generator VM in a separate
+  project (Musa's account), are created with Terraform. \\
 \bottomrule
 \end{tabularx}
 \caption{Project requirements and how they are met.}
@@ -176,8 +176,11 @@ GKE cluster & Zonal Standard cluster, private nodes, Workload Identity;
   invalidated on writes), DRF rate-limit counters, geocoding results (24\,h)
   and a cluster-wide 1\,req/s lock for the Nominatim geocoding API. \\
 \code{migrate} & Kubernetes Job &
-  Runs \code{manage.py migrate} once per deployment, so API pods never run
-  migrations concurrently. \\
+  Runs Django's \code{manage.py migrate}, which creates and updates the MySQL
+  tables to match the application's models (for example, a new column added
+  in a release). It runs once per deployment as a separate Job, so the 2--8
+  API pods never change the schema at the same time. \code{deploy.sh} waits
+  for it and stops the deployment if it fails. \\
 \code{mysql-vm} & Compute Engine e2-medium, Ubuntu 22.04, 20\,GB pd-balanced,
   fixed private IP \code{10.10.0.10}, daily snapshots kept 7 days &
   MySQL 8.0. Port 3306 is open only to the subnet and the pod range. The
@@ -207,7 +210,7 @@ Secret Manager & \code{django-secret-key}, \code{mysql-app-password},
 Cloud NAT + Router & Outbound only &
   Internet access for the private nodes and the VM (Nominatim, package
   installs). \\
-\code{locust-vm} & Compute Engine e2-standard-4 in the partner's project &
+\code{locust-vm} & Compute Engine e2-standard-4 in a separate project on Musa's account, not the one the app runs in &
   Load generator, created only for experiments. \\
 \end{longtable}
 }
@@ -314,7 +317,8 @@ bucket for the Terraform state.
         and 2{,}000 stories for the load tests.
 \end{enumerate}
 
-\textbf{Load generator.} In the partner's project,
+\textbf{Load generator.} In a separate GCP project on Musa's account (not the
+project the app runs in),
 \code{cd terraform/loadtest \&\& terraform apply} creates \code{locust-vm}
 (e2-standard-4). Locust is installed on it and started with
 \code{locust/run\_experiment.sh}.
@@ -337,16 +341,43 @@ us-central1) in a separate project, so the generator neither uses the 8 vCPUs
 of the system account nor competes for CPU with the system it measures. It
 reaches the system only through the public load-balancer IP.
 
-\textbf{User model} (\code{locust/locustfile.py}). Each simulated user waits
-2--6\,s between actions (think time), like a person reading a page.
+\textbf{User model} (\code{locust/locustfile.py}). Each simulated user is
+either a Visitor (70\,\% of users, anonymous) or a Member (30\,\%, logged in)
+and behaves like this:
+\begin{enumerate}
+  \item \textbf{Start.} A Visitor loads the front page (\code{/}). A Member
+        logs in with one of the 200 seeded accounts and keeps the access
+        token.
+  \item \textbf{Pick an action.} The user picks its next action at random
+        (see the weights below). There is no fixed order.
+  \item \textbf{Send the requests and wait.} The action sends one or two HTTP
+        requests (for example, a story page plus, half of the time, its
+        comments). The user waits for each response before it continues, so
+        it never has more than one request open.
+  \item \textbf{Think.} After the response arrives, the user waits a random
+        2--6\,s (think time, like a person reading the page).
+  \item \textbf{Repeat} from step 2 until the test ends. A Member logs in
+        again every 13 minutes, before its 15-minute token expires.
+\end{enumerate}
+Because every user waits for the response, a slower system automatically
+receives fewer requests: each user sends roughly one action per
+\emph{(think time + response time)}, i.e.\ about one every 4\,s when the
+system is fast. This is how real browsers behave, and it is why the
+experiments report both response times and requests per second.
+
+\textbf{Action weights.} The number in parentheses is the action's
+\emph{weight}: how often it is chosen relative to the others. For example, a
+Visitor's weights add up to 14, so it opens the map with probability
+$4/14 \approx 29\,\%$ and searches with $1/14 \approx 7\,\%$.
 \begin{itemize}
-  \item \textbf{Visitor} (70\,\%, anonymous): map (weight 4), feed (3),
-        timeline (2), story detail (3, half of the time with comments),
-        search (1), tag page (1).
-  \item \textbf{Member} (30\,\%, logged in): logs in at start and refreshes the
-        token every 13 minutes; map (4), personalised feed (4, never cached),
-        story detail (3), timeline (1), search (1), like/unlike (2),
-        comment (1), notifications (1), profile (1), publishing a story (rare).
+  \item \textbf{Visitor} (weights sum to 14): map (4), feed (3), timeline (2),
+        story detail (3, half of the time with comments), search (1),
+        tag page (1).
+  \item \textbf{Member} (weights sum to 19): map (4), personalised feed (4,
+        never cached), story detail (3), timeline (1), search (1),
+        like/unlike (2), comment (1), notifications (1), profile (1),
+        publishing a story (1, but it only publishes one time in five, so
+        about 1 in 100 member actions).
   \item Map areas (random city bounding boxes and zoom levels), year filters
         and pages are randomised, so the cache sees a realistic mix of hits and
         misses.
@@ -422,7 +453,10 @@ configuration.
   \centering
   \includegraphics[width=0.85\linewidth]{e0-compare/compare.png}
   \caption{HPA maximum 2 (fixed), 4, 8 and 10 pods, 200 users each: p95
-  response time, throughput and API replicas over time.}
+  response time, throughput and API replicas from minute 2 on. The first two
+  minutes are left out since all 200 users start within 20\,s while only 2 API
+  pods exist, which gives every run a short peak before the HPA scales
+  up.}
   \label{fig:hpamax}
 \end{figure}
 
@@ -544,7 +578,8 @@ to 400 users.
 \begin{figure}[H]
   \centering
   \includegraphics[width=0.95\linewidth]{e2-compare/compare.png}
-  \caption{E2: 200 users with HPA (2--8 pods) and with a fixed 2 pods.}
+  \caption{E2: 200 users with HPA (2--8 pods) and with a fixed 2 pods, from
+  minute 2 on (the ramp-up is left out, as in Figure~\ref{fig:hpamax}).}
   \label{fig:e2}
 \end{figure}
 
@@ -561,8 +596,8 @@ E2b fixed 2    & 47.9 & 330 ms & 1{,}700 ms & 2{,}000 ms & 0.01 \% & 2 & 1.65 co
 \caption{E2 steady-state results (\code{e2-compare/compare\_summary.csv}).}
 \end{table}
 
-With the HPA, the API grew from 2 to 8 pods in about one minute and p95 stayed
-at 340\,ms. With 2 fixed pods, p95 was 1.7\,s, five times higher, and the
+With the HPA, the API grew from 2 to 8 pods within the first minute (before
+the part shown in Figure~\ref{fig:e2}) and p95 then stayed at 340\,ms. With 2 fixed pods, p95 was 1.7\,s, five times higher, and the
 median was five times higher too.
 
 \textbf{Why?} The total CPU used was not very different (1.98 vs.\ 1.65 cores),
@@ -659,9 +694,6 @@ E3b, 1st & Started on 3 nodes; about 1 min of 500 errors at the end &
 \end{tabularx}
 \end{table}
 
-An additional run with an HPA target of 80\,\% was started but not
-completed with full data, so it is not reported.
-
 \subsection{Problems found by testing and how the design changed}
 \label{sec:lessons}
 
@@ -748,7 +780,8 @@ According to the Billing report, the system project used
 \textbf{TRY\,1{,}130 $\approx$ \$23.5} by 6 December, including all
 experiments, which is \textbf{7.8\,\%} of the credit. The largest items were
 the GKE nodes and the MySQL VM, followed by Cloud NAT and the load balancer.
-The load generator ran in the partner's separate trial account; it ran only
+The load generator ran in a separate project on Musa's trial account, so
+its cost is not included here; it ran only
 during the experiment sessions (on-demand e2-standard-4, about
 \$0.13 per hour).
 
