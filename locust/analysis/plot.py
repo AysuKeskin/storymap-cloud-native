@@ -58,11 +58,17 @@ def plot_run(result_dir):
     panels = 4 if m is not None else 3
     fig, ax = plt.subplots(panels, 1, figsize=(10, 2.6 * panels), sharex=True)
 
-    ax[0].plot(h['elapsed_min'], h['Requests/s'], color='#1a73e8', label='Requests/s')
-    ax[0].set_ylabel('Requests/s')
+    l1 = ax[0].plot(h['elapsed_min'], h['Requests/s'], color='#1a73e8',
+                    label='Requests/s handled (left axis)')
+    ax[0].set_ylabel('Requests/s', color='#1a73e8')
     tw = ax[0].twinx()
-    tw.plot(h['elapsed_min'], h['User Count'], color='#5f6368', ls='--', label='Users')
-    tw.set_ylabel('Users')
+    # Hide the drop to 0 users when Locust stops, it is not part of the load.
+    users = h[~((h['User Count'] == 0) & (h['elapsed_min'] > 1))]
+    l2 = tw.plot(users['elapsed_min'], users['User Count'], color='#5f6368', ls='--',
+                 label='Simulated users (right axis)')
+    tw.set_ylabel('Users', color='#5f6368')
+    tw.set_ylim(bottom=0)
+    ax[0].legend(l1 + l2, [ln.get_label() for ln in l1 + l2], loc='upper left')
     ax[0].set_title('Throughput and load')
 
     for col, c in (('50%', '#34a853'), ('95%', '#fbbc04'), ('99%', '#ea4335')):
@@ -82,15 +88,18 @@ def plot_run(result_dir):
         ax[3].step(m['elapsed_min'], m['nodes'], where='post', color='#5f6368', ls='--', lw=2.5,
                    alpha=0.6, label='nodes')
         ax[3].set_ylabel('Count')
-        ax[3].set_ylim(0, max(m['api_replicas'].max(), m['nodes'].max()) + 1)
+        # Extra headroom so the legend sits above the lines.
+        ax[3].set_ylim(0, (max(m['api_replicas'].max(), m['nodes'].max()) + 1) * 1.45)
         ax[3].yaxis.get_major_locator().set_params(integer=True)
         tw = ax[3].twinx()
-        tw.plot(m['elapsed_min'], pd.to_numeric(m['hpa_cpu_pct'], errors='coerce'), color='#fbbc04',
-                label='api CPU (% of request)')
-        tw.axhline(60, color='#fbbc04', ls='--', lw=0.8)
+        cpu = pd.to_numeric(m['hpa_cpu_pct'], errors='coerce')
+        tw.plot(m['elapsed_min'], cpu, color='#fbbc04', label='api CPU (% of request, right axis)')
+        tw.set_ylim(0, max(cpu.max(), 60) * 1.45)
+        tw.axhline(60, color='#fbbc04', ls='--', lw=0.8, label='HPA target (60 %)')
         tw.set_ylabel('CPU % of request')
-        ax[3].legend(loc='upper left')
-        tw.legend(loc='upper right')
+        h1, n1 = ax[3].get_legend_handles_labels()
+        h2, n2 = tw.get_legend_handles_labels()
+        ax[3].legend(h1 + h2, n1 + n2, loc='upper left', ncol=2)
         ax[3].set_title('Autoscaling (HPA target 60 %)')
     ax[-1].set_xlabel('Minutes since start')
     fig.tight_layout()
