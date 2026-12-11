@@ -18,7 +18,7 @@ with **Locust** load tests.
 |---|---|
 | Final report (architecture, deployment, experiments, cost) | [`docs/final/final-report.pdf`](docs/final/final-report.pdf) |
 | Phase 1 report (design and cost estimate) | [`docs/phase1/phase1-report.pdf`](docs/phase1/phase1-report.pdf) |
-| Demo video (≤ 2 min) | *link to be added* |
+| Demo video (≤ 2 min) | [Google Drive](https://drive.google.com/file/d/18rQHLrE5SAOgNfHv_iMVpBfvWkDxTjkc/view?usp=sharing) |
 | Infrastructure as code | [`terraform/`](terraform/) |
 | Kubernetes manifests | [`k8s/`](k8s/) |
 | Cloud Functions | [`functions/`](functions/) |
@@ -239,4 +239,4 @@ Tests: backend `cd app/backend && pytest`; functions
 - [x] Kubernetes manifests and deploy scripts
 - [x] Cloud Functions (`make-thumbnail`, `send-email`)
 - [x] Locust experiments E0–E3 and final report
-- [ ] Demo video
+- [x] Demo video

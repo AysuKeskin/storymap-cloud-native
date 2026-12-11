@@ -53,6 +53,7 @@
 \end{center}
 
 \textbf{Repository:} \url{https://github.com/AysuKeskin/storymap-cloud-native}\\
+\textbf{Demo video:} \url{https://drive.google.com/file/d/18rQHLrE5SAOgNfHv_iMVpBfvWkDxTjkc/view?usp=sharing}\\
 \textbf{Live system:} \url{http://34.144.254.45} (turned off between work sessions to save credit)
 
 \tableofcontents
@@ -491,8 +492,12 @@ E0a had 0 failures in 29{,}489 requests; E0b had 3 in 29{,}605.}
         traffic; more Gunicorn processes on the same CPU also add contention.
         These are single runs, so part of this difference may be noise, but
         there is clearly no gain.
-  \item \textbf{Decision:} a maximum of 8 pods is the best setting for two
-        nodes, and all following experiments (E1--E3) use it.
+  \item \textbf{Decision:} a maximum of 8 pods is the best of the tested
+        settings \emph{for two nodes}, and all following experiments (E1--E3)
+        use it. With a third node more pods would fit, but three nodes plus the
+        MySQL VM already use the whole 8-vCPU quota. The gain comes from more
+        concurrent request slots rather than more CPU, so raising the Gunicorn
+        threads per pod is an untested alternative.
 \end{itemize}
 
 \subsection{E1 -- Step load: where does the system saturate?}
@@ -584,7 +589,7 @@ to 400 users.
 \end{figure}
 
 \begin{table}[H]
-\centering\small
+\centering\small\setlength{\tabcolsep}{4pt}
 \begin{tabular}{lrrrrrrrr}
 \toprule
 \textbf{Run} & \textbf{req/s} & \textbf{p50} & \textbf{p95} & \textbf{p99} & \textbf{Errors} & \textbf{Pods} & \textbf{API CPU} & \textbf{MySQL CPU} \\
@@ -775,7 +780,19 @@ this is about 69{,}000 requests per day, or roughly \textbf{1{,}000 visitors
 per day} at about 70 requests per 5-minute visit. Each additional 10\,GB costs
 only about \$2.
 
-\textbf{Actual spending.} % TODO: update with the final Billing report before submission
+\textbf{Larger audiences (estimate).} At 10{,}000 visitors per day (about
+690{,}000 requests, 8\,req/s on average and roughly 25\,req/s at an assumed
+3$\times$ evening peak) the measured capacity of two nodes (53\,req/s at
+340\,ms p95 in E2) is still enough, so only the traffic part grows: about
+600\,GB instead of 60\,GB, roughly \$108 more per month. The monthly cost would
+rise from about \$165 to about \$270, i.e.\ 1.6$\times$ the cost for
+10$\times$ the users, because most of the cost is fixed per hour. Media
+downloads from Cloud Storage come on top; thumbnails keep them small. Well
+beyond this, for example 100{,}000 visitors per day, MySQL would become the
+limit (76\,\% CPU at 300 users in E1) and Cloud SQL with a read replica would
+be needed; we did not measure that scale, so we give no figure for it.
+
+\textbf{Actual spending.}
 According to the Billing report, the system project used
 \textbf{TRY\,1{,}130 $\approx$ \$23.5} by 6 December, including all
 experiments, which is \textbf{7.8\,\%} of the credit. The largest items were
@@ -811,6 +828,10 @@ during the experiment sessions (on-demand e2-standard-4, about
   \item \textbf{Single Redis pod.} It is protected from eviction, but if it
         fails the API returns errors. Next step: Memorystore, or letting the API
         continue without the cache when Redis is unavailable.
+  \item \textbf{E-mail sender.} Without a verified domain, Resend delivers
+        only to the address of its account owner, so other users do not
+        receive e-mails yet. Verifying a domain in Resend removes this limit
+        without code changes.
   \item \textbf{Plain HTTP.} A Google-managed certificate on the Ingress would
         add TLS.
   \item Each configuration was measured once (two runs of the same setting,
@@ -848,8 +869,9 @@ whole project used less than 10\,\% of the \$300 trial credit.
   tests \\
 \code{scripts/} & \code{build-images.sh}, \code{deploy.sh},
   \code{seed-loadtest.sh}, \code{experiment-config.sh} \\
-\code{locust/} & Locustfile, load shapes, run and metric scripts, analysis,
-  raw results of every run \\
+\code{locust/} & Locustfile, load shapes, run and metric scripts, analysis.
+  Raw run outputs are not committed; the figures and summary CSVs used in
+  this report are in \code{docs/final/figures/} \\
 \code{docs/} & Phase 1 and final reports, architecture diagram, demo
   video script \\
 \bottomrule
