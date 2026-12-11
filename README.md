@@ -18,6 +18,7 @@ with **Locust** load tests.
 |---|---|
 | Final report (architecture, deployment, experiments, cost) | [`docs/final/final-report.pdf`](docs/final/final-report.pdf) |
 | Phase 1 report (design and cost estimate) | [`docs/phase1/phase1-report.pdf`](docs/phase1/phase1-report.pdf) |
+| Presentation slides | [`docs/presentation/`](docs/presentation/) |
 | Demo video (≤ 2 min) | [Google Drive](https://drive.google.com/file/d/18rQHLrE5SAOgNfHv_iMVpBfvWkDxTjkc/view?usp=sharing) |
 | Infrastructure as code | [`terraform/`](terraform/) |
 | Kubernetes manifests | [`k8s/`](k8s/) |
@@ -65,7 +66,8 @@ k8s/          Kubernetes manifests (Kustomize); k8s/jobs/ for the migration Job
 functions/    Cloud Functions source + unit tests
 scripts/      build-images.sh, deploy.sh, seed-loadtest.sh, experiment-config.sh
 locust/       locustfile, load shapes, run/metric scripts, analysis/plot.py
-docs/         Phase 1 and final reports (LaTeX + PDF), architecture diagram, demo script
+docs/         Phase 1 and final reports (LaTeX + PDF), architecture diagram,
+              presentation slides, demo script
 ```
 
 ## Deploying to GCP
